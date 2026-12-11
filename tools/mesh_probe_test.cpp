@@ -19,8 +19,10 @@ int main(int argc,char** argv) {
     using namespace BbMeshProbe;
 #ifdef _WIN32
     _putenv_s("BB_MESH_PROBE_SECOND","");
+    _putenv_s("BB_MESH_PROBE_SPREAD","");
 #else
     unsetenv("BB_MESH_PROBE_SECOND");
+    unsetenv("BB_MESH_PROBE_SPREAD");
 #endif
     const bool control_only=argc==2 && !std::strcmp(argv[1],"--control-only");
     const bool bounded=argc==2 && !std::strcmp(argv[1],"--bounded-offline");

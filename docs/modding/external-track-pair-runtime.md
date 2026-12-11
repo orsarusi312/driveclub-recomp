@@ -1,6 +1,10 @@
 # One controlled gameplay run: both verified half-float donors
 
-## Recovered work and real evidence
+The initial eager-sampling run is complete. Read the
+[evidence review and spread-admission decision](external-track-pair-coverage.md).
+The commands below now enable the revised policy; do not repeat eager sampling.
+
+## Original pair implementation and real evidence
 
 Recovered `31601cf0b52310c81a01b439e4b96716c39db5fb`, matching the fork, no
 stashes, and the unfinished two-signature change to `bbport_mesh_probe.h`.
@@ -37,7 +41,14 @@ Counts must differ and a nonempty `BB_MESH_PROBE_TRIGGER` is mandatory. Invalid
 pair configuration disables offline matching instead of falling back to one
 candidate. Existing single-signature and positive-control behavior is preserved.
 
-On each recording lane the two signatures share **4096 equal-count candidates**.
+With `BB_MESH_PROBE_SPREAD=1`, each recording lane has the same **4096-sample maximum**,
+spread across 32 time windows over 90 seconds. Each count can admit at most 64
+samples per window (2048 each), with no quota carry. A draw must already expose
+at least one per-vertex binding with the signature's stride and XYZ width.
+These are necessary conditions for the existing matcher, not a new resource
+identity assumption. Quota/metadata rejections read no guest bytes. There is no
+address-based deduplication or buffer-size filter. When this option is absent,
+the original shared eager budget remains available for regression compatibility.
 Each draw selects its signature by exact index count. Matching stops on that
 lane at its first paired match, budget exhaustion, or 90 seconds after arming.
 The deadline is checked on recording callbacks; an inactive/destroyed lane can
@@ -90,7 +101,7 @@ Any failed gate is a stop; return the failure rather than substituting a donor.
 $ErrorActionPreference='Stop'
 $Repo='H:\DC-Track-Test'
 $Pair="$Repo\work\half-pair-refresh-95087acdb9b34266b0376225da539533\result\donor-pair.json"
-$Run="$Repo\work\pair-draw-$([guid]::NewGuid().ToString('N'))"
+$Run="$Repo\work\pair-spread-$([guid]::NewGuid().ToString('N'))"
 New-Item -ItemType Directory $Run | Out-Null
 $PythonCommand=Get-Command python -CommandType Application | Select-Object -First 1
 [string]$Python=$PythonCommand.Source
@@ -178,6 +189,7 @@ $OldLayers=$env:VK_LOADER_LAYERS_DISABLE
 try {
   Get-ChildItem Env:BB_* | ForEach-Object { Remove-Item -LiteralPath "Env:$($_.Name)" }
   $env:BB_DMEM_MB='8056'
+  $env:BB_MESH_PROBE_SPREAD='1'
   $env:BB_MESH_PROBE=(Get-Content "$Run\inputs\probe-96.txt" -Raw).Trim()
   $env:BB_MESH_PROBE_SECOND=(Get-Content "$Run\inputs\probe-186.txt" -Raw).Trim()
   $env:BB_MESH_PROBE_TRIGGER="$Run\arm-pair.flag"
@@ -221,16 +233,23 @@ retired Road742 breakpoints.
 
 ## Expected evidence and interpretation
 
-Stderr must contain `pair configured counts=96,186`, then `offline armed` only
+Stderr must contain `pair configured counts=96,186` and `spread admission`, then `offline armed` only
 after the flag is created. Results are per lane:
 
 - `reason=matched outcome=matched`: requires agreeing `offline-exact`/`offline-rebased
   draw-recorded` **and** `offline paired-binding ... count=96|186` lines.
 - `reason=budget`: combined attempts on that lane total 4096. A candidate with
   zero attempts has no coverage even if the other consumed the budget.
-- `reason=deadline outcome=no-coverage`: zero equal-count direct candidates.
+- `reason=deadline outcome=no-coverage`: no admitted samples. Read admission
+  counters to distinguish absent equal-count draws from metadata rejection.
 - `outcome=sampled-unmatched`: index bytes were readable but no paired match.
 - `outcome=unreadable-or-unbound`: counts were observed without readable indices.
+
+Each count also emits `pair-admission`: considered occurrences, metadata
+rejections, quota skips, a sampled-window bitmask and admitted samples. The
+summarizer cross-checks these against terminal counts and window capacity.
+`index-difference` reports the first inconsistent index and the first-index delta;
+only six such details and six vertex details per count/lane are logged.
 
 The summarizer reports MATCHED, BUDGET_EXHAUSTED, NO_COVERAGE,
 SAMPLED_UNMATCHED, or INCOMPLETE. A deadline with some sampling is not called
@@ -264,7 +283,7 @@ no equal-count coverage leaves indirect/batched/unselected paths unresolved.
 None proves absence, LOD or culling. Stop at the reported gate; do not randomly
 replace geometry or return to parser breakpoints. Collision remains separate.
 
-## Validation in this change
+## Validation of the original pair implementation at f74270c
 
 - `tools/test_mesh_probe.sh`: legacy single/control/half tests plus eight pair
   scenarios in diagnostics ON/OFF builds passed. Pair scenarios cover either

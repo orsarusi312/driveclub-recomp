@@ -1,4 +1,5 @@
-> Current experiment: [one bounded run for both validated half-float donors](external-track-pair-runtime.md).
+> Current evidence: [completed pair run and spread-admission correction](external-track-pair-coverage.md).
+> Next experiment: [one bounded run with corrected admission](external-track-pair-runtime.md).
 
 > Previous decision: [final destination slot and one Road742 transfer test](external-track-destination-decision.md).
 

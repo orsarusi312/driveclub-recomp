@@ -64,15 +64,19 @@ inline Gate ReadIndices(uintptr_t address,uint32_t width,uint32_t count,Indices&
         for(uint32_t k=0;k<width;++k) out.values[i]|=uint32_t(raw[i*width+k])<<(8*k);
     return Gate::Match;
 }
-inline bool IndexDelta(const Spec& s,const Indices& actual,int64_t& delta) {
-    if(actual.size!=std::min(24u,s.count)) return false;
+// -2: incompatible sample length; -1: all sampled differences agree.
+inline int IndexMismatch(const Spec& s,const Indices& actual,int64_t& delta) {
+    if(!actual.size || actual.size!=std::min(24u,s.count)) return -2;
     for(uint32_t i=0;i<actual.size;++i) {
         const uint32_t expected=uint32_t(s.indices[2*i])|uint32_t(s.indices[2*i+1])<<8;
         const int64_t difference=int64_t(actual.values[i])-expected;
         if(!i) delta=difference;
-        else if(difference!=delta) return false;
+        else if(difference!=delta) return int(i);
     }
-    return true;
+    return -1;
+}
+inline bool IndexDelta(const Spec& s,const Indices& actual,int64_t& delta) {
+    return IndexMismatch(s,actual,delta)==-1;
 }
 struct Binding {
     uintptr_t address=0; uint64_t size=0;
@@ -145,7 +149,7 @@ inline bool ControlSample(Control& control,bool capture,uint64_t serial,uint64_t
     control.vertices=selected; control.bytes=bytes;
     return true;
 }
-struct Config { bool enabled=false, offline=false, paired=false; Spec spec, second; const char* trigger=nullptr;
+struct Config { bool enabled=false, offline=false, paired=false, spread=false; Spec spec, second; const char* trigger=nullptr;
     const char* offline_trigger=nullptr; };
 inline const Config& Configuration() {
     static const Config config=[] {
@@ -170,6 +174,13 @@ inline const Config& Configuration() {
             } else std::fprintf(stderr,"MeshProbe: pair configured counts=%u,%u; shared 4096-candidate budget per lane; 90-second deadline after arming\n",
                                c.spec.count,c.second.count);
         }
+        if(const char* policy=BB_DIAGNOSTIC_ENV("BB_MESH_PROBE_SPREAD")) {
+            c.spread=c.paired && std::strcmp(policy,"1")==0;
+            if(!c.spread) {
+                c.paired=c.offline=false;
+                std::fputs("MeshProbe: invalid spread policy or pair; offline matching disabled\n",stderr);
+            } else std::fputs("MeshProbe: spread admission; 32 windows over 90 seconds; 64 samples per count per window; compatible bindings only; no quota carry\n",stderr);
+        }
         c.enabled=c.offline || c.trigger;
         if(c.enabled) std::fprintf(stderr,"MeshProbe: progressive-v2 enabled offline=%d control=%s; CPU backing bytes at direct draw recording, not visibility\n",
                                   int(c.offline),c.trigger ? "waiting-for-trigger-file" : "off");
@@ -190,6 +201,12 @@ struct State {
     bool offline_armed=false, offline_finished=false, offline_ended=false;
     struct Coverage { uint32_t attempts=0, readable=0, index_matches=0, matches=0; };
     std::array<Coverage,2> coverage{};
+    struct Admission {
+        uint64_t considered=0, metadata_rejected=0, quota_skipped=0;
+        uint32_t windows_sampled=0, detail_logs=0, vertex_logs=0;
+        std::array<uint16_t,32> used{};
+    };
+    std::array<Admission,2> admission{};
     std::chrono::steady_clock::time_point offline_started{};
     uint32_t offline_attempts=0;
     uint64_t direct=0, indirect=0, serial=0, nonindexed=0, count_mismatch=0, count_equal=0,
@@ -210,6 +227,22 @@ inline const Spec* SpecForCount(uint32_t count) {
     if(count==c.spec.count) return &c.spec;
     return c.paired && count==c.second.count ? &c.second : nullptr;
 }
+// Only reject metadata that necessarily fails the existing Positions() check.
+// No shape/record-count assumption, address cache, guest read or resource inference.
+inline bool AdmitSpread(const Spec& spec,unsigned slot) {
+    auto& a=state.admission[slot]; ++a.considered;
+    bool compatible=false;
+    for(unsigned i=0;i<state.binding_count;++i) {
+        const auto& b=state.bindings[i];
+        compatible|=b.per_vertex && b.stride==spec.stride && b.width==spec.width;
+    }
+    if(!compatible) { ++a.metadata_rejected; return false; }
+    const auto ms=std::chrono::duration_cast<std::chrono::milliseconds>(
+        std::chrono::steady_clock::now()-state.offline_started).count();
+    const auto window=ms<0 ? 0u : ms>=90000 ? 32u : unsigned(ms*32/90000);
+    if(window>=32 || a.used[window]>=64) { ++a.quota_skipped; return false; }
+    ++a.used[window]; a.windows_sampled|=uint32_t(1)<<window; return true;
+}
 // Each recording lane owns its coverage and closes it on that same thread.
 // There is no cross-thread snapshot masquerading as a final result.
 inline void FinishPair() {
@@ -225,6 +258,12 @@ inline void FinishPair() {
             !v.readable ? "unreadable-or-unbound" : "sampled-unmatched";
         std::fprintf(stderr,"MeshProbe: pair-result lane=%u count=%u reason=%s outcome=%s attempts=%u index-readable=%u index-matches=%u paired-matches=%u; direct recorded draws only, no visibility claim\n",
             s.lane,i ? c.second.count : c.spec.count,reason,outcome,v.attempts,v.readable,v.index_matches,v.matches);
+        if(c.spread) {
+            const auto& a=s.admission[i];
+            std::fprintf(stderr,"MeshProbe: pair-admission lane=%u count=%u considered=%llu metadata-rejected=%llu quota-skipped=%llu sampled-windows=0x%08x admitted=%u\n",
+                s.lane,i ? c.second.count : c.spec.count,(unsigned long long)a.considered,
+                (unsigned long long)a.metadata_rejected,(unsigned long long)a.quota_skipped,a.windows_sampled,v.attempts);
+        }
     }
 }
 struct PairCompletion { ~PairCompletion() { FinishPair(); } };
@@ -295,10 +334,12 @@ inline void Recorded(uint64_t vs,uint64_t ps,uint32_t count,uint32_t instances) 
     if(count!=s.count) { ++s.stale_record; return; }
     const Spec* selected=SpecForCount(count);
     const Spec& spec=selected ? *selected : c.spec;
-    const bool active=OfflineActive(), offline=active && selected;
-    auto& coverage=s.coverage[c.paired && selected==&c.second ? 1 : 0];
+    const bool active=OfflineActive(), count_candidate=active && selected;
+    const unsigned slot=c.paired && selected==&c.second ? 1 : 0;
+    const bool offline=count_candidate && (!c.spread || AdmitSpread(spec,slot));
+    auto& coverage=s.coverage[slot];
     if(offline && c.paired) ++coverage.attempts;
-    if(active) ++(offline ? s.count_equal : s.count_mismatch);
+    if(active) ++(count_candidate ? s.count_equal : s.count_mismatch);
     auto& control=s.control;
     const bool trial=control.armed && !control.validated && control.attempts<4096 && count>=12 &&
         (!control.captured || (count==control.count && vs==control.vs && ps==control.ps));
@@ -321,8 +362,9 @@ inline void Recorded(uint64_t vs,uint64_t ps,uint32_t count,uint32_t instances) 
         else if(gate==Gate::Width) ++s.index_type;
         else if(!index_match) ++s.index_prefix;
         else ++(delta ? s.index_rebased : s.index_exact);
-        if(s.detail_logs<6) {
-            ++s.detail_logs;
+        auto& details=c.spread ? s.admission[slot].detail_logs : s.detail_logs;
+        if(details<6) {
+            ++details;
             std::fprintf(stderr,"MeshProbe: lane=%u candidate ib=0x%llx base=0x%llx element-offset=%u width=%u count=%u read-status=%d index-match=%d delta=%lld prefix=%u,%u,%u expected=%u,%u,%u vs=%llx ps=%llx\n",
                 s.lane,(unsigned long long)s.index,(unsigned long long)s.index_base,s.index_offset,s.index_width,count,
                 int(gate),int(index_match),(long long)(index_match ? delta : 0),indices.values[0],indices.values[1],indices.values[2],
@@ -330,6 +372,12 @@ inline void Recorded(uint64_t vs,uint64_t ps,uint32_t count,uint32_t instances) 
                 unsigned(spec.indices[2]|unsigned(spec.indices[3])<<8),
                 unsigned(spec.indices[4]|unsigned(spec.indices[5])<<8),
                 (unsigned long long)vs,(unsigned long long)ps);
+            if(c.spread && gate==Gate::Match) {
+                int64_t initial=0; const int at=IndexMismatch(spec,indices,initial);
+                const unsigned expected=at>=0 ? unsigned(spec.indices[2*at]|unsigned(spec.indices[2*at+1])<<8) : 0;
+                std::fprintf(stderr,"MeshProbe: index-difference lane=%u count=%u first-delta=%lld mismatch-at=%d expected=%u actual=%u\n",
+                    s.lane,count,(long long)initial,at,expected,at>=0 ? indices.values[at] : 0);
+            }
         }
     }
     if(trial && gate!=Gate::Match) ++s.control_index_fail;
@@ -340,11 +388,12 @@ inline void Recorded(uint64_t vs,uint64_t ps,uint32_t count,uint32_t instances) 
         const Binding& b=s.bindings[i];
         if(offline && !position_match) {
             Gate p=Positions(spec,b,index_match ? delta : 0,runtime_memory_read_backing);
-            if(s.vertex_logs<6) {
-                ++s.vertex_logs;
-                std::fprintf(stderr,"MeshProbe: lane=%u vertex vb=0x%llx bytes=%llu stride=%u format=%u xyz-width=%u location=%u attr-offset=%u base-vertex=%d per-vertex=%d status=%d\n",
+            auto& vertex_logs=c.spread ? s.admission[slot].vertex_logs : s.vertex_logs;
+            if(vertex_logs<6) {
+                ++vertex_logs;
+                std::fprintf(stderr,"MeshProbe: lane=%u vertex vb=0x%llx bytes=%llu stride=%u format=%u xyz-width=%u location=%u attr-offset=%u base-vertex=%d per-vertex=%d status=%d count=%u\n",
                     s.lane,(unsigned long long)b.address,(unsigned long long)b.size,b.stride,b.format,b.width,b.location,
-                    b.offset,int32_t(b.base_vertex),int(b.per_vertex),int(p));
+                    b.offset,int32_t(b.base_vertex),int(b.per_vertex),int(p),count);
             }
             if(b.base_vertex && (p==Gate::Prefix || p==Gate::Base || p==Gate::Range)) {
                 Binding zero=b; zero.base_vertex=0;

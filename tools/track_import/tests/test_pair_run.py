@@ -59,3 +59,14 @@ class PairSummaryTests(unittest.TestCase):
         for lines in [[],valid[:-1],valid[:2]+valid[3:],valid+valid[-1:],self.log('budget',2,2),
                       valid+['MeshProbe: lane=1 offline armed;'],['MeshProbe: pair-result invalid']]:
             self.assertEqual(summary.summarize(lines)['status'],'INCOMPLETE')
+
+    def test_spread_terminal_admission_consistency(self):
+        lines=self.log('budget',2048,2048)+['MeshProbe: spread admission;']
+        for count in (96,186):
+            lines.append(f'MeshProbe: pair-admission lane=0 count={count} considered=2200 metadata-rejected=100 quota-skipped=52 sampled-windows=0xffffffff admitted=2048')
+        result=summary.summarize(lines)
+        self.assertEqual(result['status'],'BUDGET_EXHAUSTED'); self.assertEqual(result['admission_policy'],'spread')
+        self.assertEqual(len(result['admission']),2)
+        for broken in (lines[:-1],lines+[lines[-1]], [x.replace('0xffffffff','0x00000001') for x in lines],
+                       [x.replace('considered=2200','considered=100') for x in lines]):
+            self.assertEqual(summary.summarize(broken)['status'],'INCOMPLETE')
