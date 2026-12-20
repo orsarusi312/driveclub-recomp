@@ -1,5 +1,6 @@
 > Current evidence: [completed pair run and spread-admission correction](external-track-pair-coverage.md).
-> Next experiment: [one bounded run with corrected admission](external-track-pair-runtime.md).
+> First visible mesh test: [stock and three-hoop vehicle comparison](external-track-three-hoops.md).
+> Separate world investigation: [bounded spread sampling](external-track-pair-runtime.md).
 
 > Previous decision: [final destination slot and one Road742 transfer test](external-track-destination-decision.md).
 

@@ -19,13 +19,16 @@ class HoopTests(unittest.TestCase):
         self.assertEqual((len(mesh['positions']), len(mesh['indices'])//3), (408, 204))
         self.assertAlmostEqual(max(v[1] for v in mesh['positions']), 1.28)
         self.assertTrue(all(abs(x) < .6 and -1 < z < -.2 for x, y, z in mesh['positions']))
+        mapped = vm.native_winding(mesh)
+        self.assertNotEqual(mapped['indices'], mesh['indices'])
+        self.assertEqual(vm.native_winding(mapped), mesh)
         edges = {}
         for i in range(0, len(mesh['indices']), 3):
             a, b, c = mesh['indices'][i:i+3]
             p, q, r = [mesh['positions'][j] for j in (a,b,c)]
             u, v = [[z[k]-p[k] for k in range(3)] for z in (q,r)]
             n = mesh['normals'][a]
-            self.assertLess(sum(n[k]*(u[k-2]*v[k-1]-u[k-1]*v[k-2]) for k in range(3)), 0)
+            self.assertGreater(sum(n[k]*(u[k-2]*v[k-1]-u[k-1]*v[k-2]) for k in range(3)), 0)
             for x, y in [(p,q),(q,r),(r,p)]:
                 edge = tuple(x), tuple(y)
                 edges[edge] = edges.get(edge,0)+1

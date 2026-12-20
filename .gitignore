@@ -1,4 +1,5 @@
 out/
+/work/vehicle-marker-*/
 /release/
 squashfs-root/
 data/

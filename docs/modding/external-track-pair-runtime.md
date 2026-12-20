@@ -1,5 +1,8 @@
 # One controlled gameplay run: both verified half-float donors
 
+**Deferred for the visual milestone.** The [vehicle comparison](external-track-three-hoops.md)
+can test a new mesh without a world draw match. Keep this procedure for investigating the two world slots.
+
 The initial eager-sampling run is complete. Read the
 [evidence review and spread-admission decision](external-track-pair-coverage.md).
 The commands below now enable the revised policy; do not repeat eager sampling.

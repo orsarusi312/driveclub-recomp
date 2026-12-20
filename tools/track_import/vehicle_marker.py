@@ -37,8 +37,7 @@ def hoops(bounds):
         mesh['positions'].extend([a, b, c, d])
         mesh['normals'].extend([[v/length for v in cross]]*4)
         mesh['uvs'].extend([[0, 0], [1, 0], [1, 1], [0, 1]])
-        # dcmod ImportSub computes native normals with the negative edge cross.
-        mesh['indices'].extend(base+i for i in (0, 2, 1, 0, 3, 2))
+        mesh['indices'].extend(base+i for i in (0, 1, 2, 0, 2, 3))
 
     def extrude(loop, hole=None):
         front, back = ([[x, y, cz+side*depth/2] for x, y in loop] for side in (1, -1))
@@ -66,6 +65,14 @@ def hoops(bounds):
                                  (-1, -.45), (-.65, -1), (.65, -1), (1, -.45)]]
         extrude(ring(1), ring(0.54))
     return mesh
+
+
+def native_winding(mesh):
+    # Keep the authoring GLB CCW for Blender. ImportSub's computed native
+    # normal is the negative edge cross, and it copies supplied indices verbatim.
+    indices = mesh['indices'].copy()
+    indices[1::3], indices[2::3] = indices[2::3], indices[1::3]
+    return dict(mesh, indices=indices)
 
 
 def check_roundtrip(expected, actual, half):
@@ -112,9 +119,11 @@ def prepare(dcmod, source, out):
     glb.require((before['vertices'], before['triangles']) == STOCK, 'unexpected stock slot counts')
     shape = out/'three-hoops.glb'
     shape.write_bytes(glb.make_glb(hoops(before['vertex_bounds']), TARGET))
-    expected = glb.read_glb(shape)
+    expected = native_winding(glb.read_glb(shape))
+    mapped = out/'native.glb'
+    mapped.write_bytes(glb.make_glb(expected, TARGET))
     candidate = out/'candidate.rpk'
-    run('mesh', 'import', source, shape, '--isolate-buffers', '-o', candidate)
+    run('mesh', 'import', source, mapped, '--isolate-buffers', '-o', candidate)
     after, others = inspect(candidate, 'marker')
     glb.require(others.keys() == neighbors.keys(), 'boot sibling set changed')
     for key in neighbors:

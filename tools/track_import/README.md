@@ -1,5 +1,8 @@
 # External-road prototype
 
+For the first visible object, use the [three-hoop stock/marker comparison](../../docs/modding/external-track-three-hoops.md).
+It uses a documented rigid vehicle slot and leaves the world experiment available separately.
+
 Start with the [technical report](../../docs/modding/external-track-report.md),
 [Windows 11 guide](../../docs/modding/external-track-windows.md), and
 [private KN5 conversion preparation](../../docs/modding/external-track-conversion.md).
