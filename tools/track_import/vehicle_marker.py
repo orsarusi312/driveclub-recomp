@@ -14,9 +14,63 @@ import track_import as glb
 from prepare_resource_trace import digest, manifest
 
 PACK = 'vehicles/ferrari_458_italia.rpk'
-TARGET = '0008dd44e0ac42c5_0_BOOTShape'
-# tools/modkit/tests/realdata.sh doubles this exact part to 610 vertices / 1032 triangles.
-STOCK = (305, 516)
+TARGET = '0008dd44e0ac42c5_4_BOOTShape'
+# The five-part stock scan from the first Windows run. Never fall back to
+# the shared mentions on parts 0/1, or silently select a different part.
+STOCK = dict(vertices=162, triangles=240, vertex_first=1132, vertex_last=1293,
+             index_first=235152, index_count=720, position_resource_vertices=2652,
+             position_buffer='0003abc9978d1b84', attribute_buffer='0003cca01a00b052',
+             index_buffer='0004ba5ff2875f1a', position_stride=12,
+             mesh_record_offsets=[250, 415, 765, 931], draw_record_offsets=[1341])
+
+
+def check_stock(slot):
+    for field, expected in STOCK.items():
+        glb.require(slot[field] == expected, f'unexpected stock {field}: {slot[field]}')
+    attr = next((s for s in slot['vertex_streams'] if s['id'] == slot['attribute_buffer']), None)
+    glb.require(attr and attr['stride'] == 44 and attr['vertices'] == 2652 and
+                attr['uv_offset'] == 24 and attr['normal_offset'] == 32 and
+                attr.get('opaque_suffix_offset') == 36, 'unexpected stock attribute layout')
+
+
+def validate_slots(scan, label):
+    rows = {s['target']: s for s in scan['slots']}
+    glb.require(len(scan['slots']) == 5 and set(rows) == {f'{TARGET[:16]}_{i}_BOOTShape' for i in range(5)},
+                'unexpected boot slot identity')
+    slot = rows.pop(TARGET)
+    glb.require(slot['compatible'] and slot['independent_buffer_mentions'] and
+                slot['draw_table_found'] and not slot['skinned'] and slot['normal_decoded']
+                and slot['uv_decoded'] and not slot['blockers'], f'{label} {TARGET} rejected: {slot["blockers"]}')
+    glb.require(slot['normal_buffer'] == slot['uv_buffer'] == slot['attribute_buffer'] and
+                sorted([slot['position_buffer'], slot['attribute_buffer']]) == slot['relocation_buffers'],
+                f'{label} unexpected stream bindings')
+    if label == 'stock':
+        check_stock(slot)
+    return slot, rows
+
+
+def check_redirect(source, candidate, before, after, neighbors):
+    """Allow only two local ID edits per record, new ranges and the single draw edit."""
+    def mesh_bytes(path, row):
+        span = row['source_file_spans'][0]
+        with path.open('rb') as stream:
+            stream.seek(span['offset'])
+            return stream.read(span['size'])
+
+    old = mesh_bytes(source, before)
+    expected = bytearray(old)
+    records = sorted(offset for slot in [before, *neighbors.values()]
+                     for offset in slot['mesh_record_offsets'])
+    lo, hi, first, count = (after[k] for k in ('vertex_first', 'vertex_last', 'index_first', 'index_count'))
+    for rec in before['mesh_record_offsets']:
+        start = max((r+18 for r in records if r < rec), default=20)
+        for field in ('position_buffer', 'attribute_buffer'):
+            offset = old.rfind(struct.pack('<Q', int(before[field], 16)), start, rec)
+            glb.require(offset >= start, f'no independent {field} at record {rec}')
+            struct.pack_into('<Q', expected, offset, int(after[field], 16))
+        struct.pack_into('<4I', expected, rec+2, lo, hi, first, count)
+    struct.pack_into('<5I', expected, before['draw_record_offsets'][0], 3, lo, 0, first, count)
+    glb.require(expected == mesh_bytes(candidate, after), 'unexpected mesh payload edits')
 
 
 def hoops(bounds):
@@ -87,7 +141,14 @@ def check_roundtrip(expected, actual, half):
                 glb.require(abs(value-original) <= tolerance, f'{key} readback mismatch')
 
 
-def prepare(dcmod, source, out):
+def check_loader(code, program):
+    reason = {0xC0000135: 'DLL missing', 0xC000007B: 'invalid binary or wrong DLL architecture',
+              0xC0000139: 'DLL entry point missing'}.get(code & 0xffffffff)
+    if reason:
+        raise ValueError(f'{program}: {reason} (0x{code & 0xffffffff:08X}). Check the runtime and CLANG64 bin.')
+
+
+def prepare(dcmod, source, out, *, env=None):
     """Fail closed on a different pack version, ambiguous slot or failed readback."""
     source = Path(source).resolve(strict=True)
     out = Path(out)
@@ -95,8 +156,9 @@ def prepare(dcmod, source, out):
     original = digest(source)
 
     def run(*args):
-        result = subprocess.run([str(dcmod), *map(str, args)], capture_output=True,
+        result = subprocess.run([str(dcmod), *map(str, args)], capture_output=True, env=env,
                                 encoding='utf-8', errors='replace')
+        check_loader(result.returncode, dcmod)
         glb.require(result.returncode == 0, result.stderr or result.stdout)
         return result.stdout
 
@@ -106,17 +168,11 @@ def prepare(dcmod, source, out):
                     in verify.splitlines(), f'{label} pack verification failed: {verify}')
         scan = json.loads(run('mesh', 'scan', pack, '--target', TARGET[:16]+'_*'))
         (out/f'{label}-slots.json').write_text(json.dumps(scan, indent=2), encoding='utf-8')
-        rows = {s['target']: s for s in scan['slots']}
-        glb.require(len(rows) == len(scan['slots']) and TARGET in rows, 'unexpected boot slot identity')
-        slot = rows.pop(TARGET)
-        glb.require(slot['compatible'] and slot['independent_buffer_mentions'] and
-                    slot['draw_table_found'] and not slot['skinned'] and slot['normal_decoded']
-                    and slot['uv_decoded'], f'{label} slot rejected: {slot["blockers"]}')
+        slot, rows = validate_slots(scan, label)
         manifest(slot, pack, PACK)  # Cross-check TOC spans, embedded IDs and raw position prefix.
         return slot, rows
 
     before, neighbors = inspect(source, 'stock')
-    glb.require((before['vertices'], before['triangles']) == STOCK, 'unexpected stock slot counts')
     shape = out/'three-hoops.glb'
     shape.write_bytes(glb.make_glb(hoops(before['vertex_bounds']), TARGET))
     expected = native_winding(glb.read_glb(shape))
@@ -129,15 +185,18 @@ def prepare(dcmod, source, out):
     for key in neighbors:
         for field in ('draw_probe_signature', 'vertex_bounds', 'index_first', 'index_count',
                       'vertex_first', 'vertex_last', 'relocation_buffers', 'index_buffer',
-                      'mesh_record_offsets', 'draw_record_offsets'):
+                      'mesh_record_offsets', 'draw_record_offsets', 'blockers', 'independent_buffer_mentions'):
             glb.require(neighbors[key][field] == others[key][field], f'{key} changed {field}')
     glb.require(after['vertex_first'] == 0 and after['vertices'] == len(expected['positions'])
+                and after['position_resource_vertices'] == after['vertices']
+                and after['position_half_float'] == before['position_half_float']
                 and after['index_count'] == len(expected['indices'])
                 and after['index_buffer'] == before['index_buffer']
                 and after['mesh_record_offsets'] == before['mesh_record_offsets']
                 and after['draw_record_offsets'] == before['draw_record_offsets']
-                and not set(after['relocation_buffers']).intersection(before['relocation_buffers']),
+                and not set(after['relocation_buffers']).intersection(s['id'] for s in before['vertex_streams']),
                 'unexpected stream or draw record changes')
+    check_redirect(source, candidate, before, after, neighbors)
     old, new = (row['source_file_spans'][2] for row in (before, after))
     with source.open('rb') as a, candidate.open('rb') as b:
         a.seek(old['offset']+28)
@@ -157,7 +216,9 @@ def prepare(dcmod, source, out):
     report = dict(target=TARGET, control_sha256=original, marker_sha256=digest(marker),
                   geometry_sha256=digest(shape), donor_bounds=before['vertex_bounds'],
                   marker_bounds=after['vertex_bounds'], vertices=after['vertices'], triangles=after['triangles'],
-                  sibling_slots_checked=len(others), runtime_verified=False)
+                  sibling_slots_checked=len(others), mesh_payload_verified=True,
+                  original_streams=before['relocation_buffers'], isolated_streams=after['relocation_buffers'],
+                  runtime_verified=False)
     (out/'preparation.json').write_text(json.dumps(report, indent=2)+'\n', encoding='utf-8')
     return report
 

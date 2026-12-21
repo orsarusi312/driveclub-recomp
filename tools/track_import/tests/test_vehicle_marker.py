@@ -61,29 +61,45 @@ class VehiclePackTests(unittest.TestCase):
     def cli(self, *args):
         return subprocess.check_output([self.exe, *map(str,args)], text=True)
 
-    def build(self, half=False, count=516):
-        # Original synthetic vertices, two parts with independent mentions but shared buffers.
+    def build(self, half=False, count=240, shared_target=False):
+        # Synthetic data at the reported record offsets. Parts 0/1 share
+        # mentions, and all five use the same underlying resources here.
         folder = self.root/'src'
         self.cli('rpk', 'extract', os.environ['TRACK_FIXTURE'], '-o', folder)
         file = folder/'pack.json'
         doc = json.loads(file.read_text())
-        _, pos, attr, index, mesh = doc['resources']
+        fmt, pos, attr, index, mesh = doc['resources']
         doc['root'] = mesh['id'] = vm.TARGET[:16]
         mesh['names'] = ['BOOTShape']
         if half:
             pos['deps'] = ['0002874b47ba4c22']
+        pos['id'], attr['id'], index['id'] = (vm.STOCK[k] for k in
+                                             ('position_buffer', 'attribute_buffer', 'index_buffer'))
+        mesh['deps'] = [r['id'] for r in (pos, attr, index)]
+        fields = [(5,9,1), (5,9,3), (5,8,0), (2,15,0), (6,19,0), (5,15,6)]
+        path = folder/fmt['file']
+        path.write_bytes(path.read_bytes()[:20]+bytes([len(fields)])+
+                         b''.join(bytes((*f,0,0)) for f in fields))
+        indices = bytearray(524283*2)
+        indices[235152*2:(235152+3*count)*2] = struct.pack('<3H', 1132,1133,1134)*count
         for row, stride, payload in (
-                (pos, 12, b''.join(struct.pack('<3e6x' if half else '<3f', i/305, 0, i%2)
-                                   for i in range(305))),
-                (attr, 12, struct.pack('<Iff', 511<<10, 0, 0)*305),
-                (index, 2, struct.pack('<3H', 0,1,2)*(count+1))):
+                (pos, 12, b''.join(struct.pack('<3e6x' if half else '<3f', (i-1132)/162, 0, i%2)
+                                   for i in range(2652))),
+                (attr, 44, struct.pack('<24xffI8s', 0, 0, 511<<10, b'opaque!!')*2652),
+                (index, 2, indices)):
             path = folder/row['file']
-            path.write_bytes(path.read_bytes()[:22]+struct.pack('<HI',stride,len(payload)//stride)+payload)
-        data = b'EVOSLITL'+struct.pack('<QI',int(mesh['id'],16),1)
-        for first, n in [(0,count*3), (count*3,3)]:
-            data += struct.pack('<QQQBBIIII', *(int(i,16) for i in mesh['deps']), 2,3,0,304,first,n)
-        for first, n in [(0,count*3), (count*3,3)]:
-            data += struct.pack('<5I',3,0,0,first,n)
+            path.write_bytes(b'EVOSLITL'+struct.pack('<QIHHI',int(row['id'],16),1,0,stride,len(payload)//stride)+payload)
+        data = bytearray(1501)
+        data[:20] = b'EVOSLITL'+struct.pack('<QI',int(mesh['id'],16),1)
+        blocks = [[66,478,572,877], [97,509,603,1039], [148,313,663,823],
+                  [199,364,714,985], [250,415,765,931]]
+        for i, offsets in enumerate(blocks):
+            lo, hi, first, n = (1132,1293,235152,count*3) if i == 4 else (0,9,i*3,3)
+            for at in offsets:
+                if at not in (97,509,603) and not (shared_target and at == 250):
+                    struct.pack_into('<QQQ', data, at-24, *(int(j,16) for j in mesh['deps']))
+                struct.pack_into('<BBIIII', data, at, 2,3,lo,hi,first,n)
+            struct.pack_into('<5I', data, [1277,1469,1213,1405,1341][i], 3,lo,0,first,n)
         (folder/mesh['file']).write_bytes(data)
         file.write_text(json.dumps(doc))
         self.cli('rpk','build',folder,'-o',self.source)
@@ -95,13 +111,27 @@ class VehiclePackTests(unittest.TestCase):
         report = vm.prepare(self.exe, self.source, dest)
         self.assertEqual(before, self.source.read_bytes())
         self.assertEqual(before, (dest/'control/mods'/vm.PACK).read_bytes())
-        self.assertEqual(report['sibling_slots_checked'], 1)
+        self.assertEqual(report['sibling_slots_checked'], 4)
+        self.assertTrue(report['mesh_payload_verified'])
+        self.assertFalse(set(report['original_streams']) & set(report['isolated_streams']))
         self.assertFalse(report['runtime_verified'])
         modified = dest/'marker/mods'/vm.PACK
         for label, pack in [('before',self.source),('after',modified)]:
-            self.cli('mesh','export',pack,vm.TARGET.replace('_0_', '_1_'),'-o',self.root/f'{label}.glb')
+            self.cli('mesh','export',pack,vm.TARGET.replace('_4_', '_0_'),'-o',self.root/f'{label}.glb')
         self.assertEqual((self.root/'before.glb').read_bytes(), (self.root/'after.glb').read_bytes())
-        self.assertEqual(json.loads((dest/'marker-slots.json').read_text())['slots'][0]['position_half_float'], half)
+        rows = json.loads((dest/'marker-slots.json').read_text())['slots']
+        self.assertIn('buffer_mentions_missing_or_shared_with_previous_slot', rows[0]['blockers'])
+        self.assertEqual(rows[4]['position_half_float'], half)
+        self.assertTrue(rows[4]['partial_layout'])
+        self.assertEqual(rows[4]['index_first'], 524283)
+        self.assertEqual(modified.read_bytes().count(b'opaque!!'), 2652 + 408)
+        original = json.loads((dest/'stock-slots.json').read_text())['slots']
+        damaged = bytearray(modified.read_bytes())
+        damaged[rows[4]['source_file_spans'][0]['offset']+66] ^= 1
+        bad = self.root/'changed.rpk'
+        bad.write_bytes(damaged)
+        with self.assertRaisesRegex(ValueError, 'unexpected mesh payload edits'):
+            vm.check_redirect(self.source, bad, original[4], rows[4], dict(enumerate(original[:4])))
         with self.assertRaises(FileExistsError):
             vm.prepare(self.exe, self.source, dest)
 
@@ -111,8 +141,15 @@ class VehiclePackTests(unittest.TestCase):
     def test_isolated_half(self):
         self.check_pack(True)
 
+    def test_shared_target_stops_before_import(self):
+        self.build(shared_target=True)
+        out = self.root/'blocked'
+        with self.assertRaisesRegex(ValueError, 'buffer_mentions_missing_or_shared'):
+            vm.prepare(self.exe, self.source, out)
+        self.assertFalse((out/'candidate.rpk').exists())
+
     def test_changed_version_and_wrong_slot_stop(self):
-        self.build(count=515)
+        self.build(count=239)
         for label, source in [('counts',self.source), ('slot',os.environ['TRACK_FIXTURE'])]:
             out = self.root/label
             with self.assertRaises(ValueError):

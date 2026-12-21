@@ -1,4 +1,5 @@
 # SPDX-License-Identifier: GPL-2.0-or-later
+import io
 import os
 from pathlib import Path
 import sys
@@ -46,6 +47,43 @@ class ComparisonTests(unittest.TestCase):
             with self.assertRaises(ValueError):
                 runner.read_inputs(launcher)
 
+    def test_cached_stock_requires_exact_verified_archive(self):
+        stock = self.root/'work'/runner.EXTRACTION/'source'/runner.PACK
+        stock.parent.mkdir(parents=True)
+        stock.write_bytes(b'stock\x00\n')
+        dcmod = self.root/'dcmod.exe'
+        env = runner.child_env(self.root, self.root)
+        for data, code in [(stock.read_bytes(), 0), (b'changed', 0), (stock.read_bytes(), 1)]:
+            with patch.object(runner.subprocess, 'Popen') as proc:
+                child = proc.return_value.__enter__.return_value
+                child.stdout = io.BytesIO(data)
+                child.wait.return_value = code
+                params = (self.root, self.root, dcmod, self.inputs, env)
+                if code or data != stock.read_bytes():
+                    with self.assertRaisesRegex(ValueError, 'cached Ferrari'):
+                        runner.stock_pack(*params)
+                else:
+                    self.assertEqual(runner.stock_pack(*params), (stock, runner.digest(stock)))
+                self.assertEqual(proc.call_args.args[0][:5],
+                                 [str(dcmod), 'archive', 'cat', runner.PACK, '--verify'])
+                self.assertIs(proc.call_args.kwargs['env'], env)
+        self.assertEqual(stock.read_bytes(), b'stock\x00\n')
+        self.assertFalse((self.root/'source').exists())
+
+    def test_dll_paths_and_loader_failures_are_child_only(self):
+        cache = self.root/'work'/runner.DLL_CACHE/'runtime'
+        cache.mkdir(parents=True)
+        with patch.dict(os.environ, PATH='existing', BB_RPK_DEBUG_OPEN='1'):
+            env = runner.child_env(self.root, self.root)
+            paths = env['PATH'].split(os.pathsep)
+            self.assertEqual(paths[:2], [str(self.root), str(cache)])
+            self.assertEqual(paths[-1], 'existing')
+            self.assertNotIn('BB_RPK_DEBUG_OPEN', env)
+            self.assertEqual(os.environ['PATH'], 'existing')
+        for code in (0xC0000135, -1073741515, 0xC000007B, 0xC0000139):
+            with self.assertRaisesRegex(ValueError, 'DLL'):
+                runner.check_loader(code, 'dcmod')
+
     def test_control_and_marker_keep_saves_separate_and_require_evidence(self):
         hashes = runner.tree_hashes(self.save)
         for case in ('control','marker','no-mount','no-result','stale-shot','error'):
@@ -72,7 +110,7 @@ class ComparisonTests(unittest.TestCase):
                 return SimpleNamespace(returncode=int(case == 'error'))
 
             with patch.dict(os.environ, BB_MESH_PROBE='stale'), patch.object(runner.subprocess,'run',fake):
-                args = (folder,folder/'runtime',self.inputs,self.save,hashes,runner.digest(pack))
+                args = (folder,folder/'runtime',self.inputs,self.save,hashes,runner.digest(pack),self.root)
                 if case in ('control','marker'):
                     runner.launch(*args)
                     self.assertTrue((folder/'DriveClub_new.png').is_file())

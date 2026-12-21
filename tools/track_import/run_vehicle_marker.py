@@ -2,6 +2,7 @@
 # SPDX-License-Identifier: GPL-2.0-or-later
 """Run a private stock/marker comparison using the user's verified pair-draw runtime."""
 import argparse
+import hashlib
 import json
 import os
 from pathlib import Path
@@ -12,10 +13,12 @@ import subprocess
 import sys
 import tempfile
 
-from vehicle_marker import PACK, digest, prepare
+from vehicle_marker import PACK, check_loader, digest, prepare
 from track_import import require
 
 PAIR = 'pair-draw-c84b4c0c50da4fa887e7ed6307439472'
+EXTRACTION = 'vehicle-marker-10dunna4'
+DLL_CACHE = 'multistream-ea121055b3cd415e84ce2f65990c6063'
 SAVE = 'road742-reader-consumer-123c703077484a289814451bdea22d5e'
 EXE = 'DriveClubGame.diagnostics.exe'
 EXE_HASH = '4d6e82c964bd06bd866ad8e38da0b5eb2ab9503749bde1bfe8ee69101fe7b2cf'
@@ -53,14 +56,47 @@ def tree_hashes(root):
     return result
 
 
-def launch(folder, runtime, inputs, save, hashes, pack_hash):
+def child_env(runtime, repo):
+    env = {k:v for k,v in os.environ.items() if not k.upper().startswith('BB_')}
+    paths = [runtime, repo/'work'/DLL_CACHE/'runtime', Path(repo.anchor)/'MSYS2/clang64/bin']
+    env['PATH'] = os.pathsep.join([str(p) for p in paths if p.is_dir()] +
+                                  ([env['PATH']] if env.get('PATH') else []))
+    return env
+
+
+def stock_pack(repo, root, dcmod, inputs, env):
+    cached = repo/'work'/EXTRACTION/'source'/PACK
+    args = ['--verify', '--update', str(inputs[3]), '--base', str(inputs[4])]
+    if cached.exists():
+        # The earlier run stopped before recording a pack hash. Compare the
+        # cached extraction with verified archive bytes without writing either.
+        with subprocess.Popen([str(dcmod), 'archive', 'cat', PACK, *args], cwd=root,
+                              env=env, stdout=subprocess.PIPE) as child:
+            archive = hashlib.sha256()
+            for block in iter(lambda: child.stdout.read(1024*1024), b''):
+                archive.update(block)
+            code = child.wait()
+        check_loader(code, dcmod)
+        require(code == 0 and digest(cached) == archive.hexdigest(),
+                'cached Ferrari pack did not match the verified archive')
+        print(f'Reusing verified stock pack {cached}', flush=True)
+        return cached, archive.hexdigest()
+    result = subprocess.run([str(dcmod), 'archive', 'extract', PACK, *args, '-o', str(root/'source')],
+                            cwd=root, env=env)
+    check_loader(result.returncode, dcmod)
+    require(result.returncode == 0, 'Ferrari archive extraction failed')
+    source = root/'source'/PACK
+    return source, digest(source)
+
+
+def launch(folder, runtime, inputs, save, hashes, pack_hash, repo):
     image, profile, patches, update, base = inputs
     user, mods = folder/'user', folder/'mods'
     pack = mods/PACK
     require(digest(pack) == pack_hash, 'unexpected loose pack before launch')
     shutil.copytree(save, user)
     require(tree_hashes(user) == hashes, 'cloned user files differ')
-    env = {k:v for k,v in os.environ.items() if not k.upper().startswith('BB_')}
+    env = child_env(runtime, repo)
     env.update(BB_DMEM_MB='8056', BB_BENCHMARK=RACE, BB_GPU_USER_DIR=str(user),
                BB_CONFIG=str(user/'driveclub.ini'), BB_TOGGLE_FILE=str(user/'toggles.txt'),
                BB_CRASH_DIR=str(folder), BB_BENCHMARK_OUT=str(folder/'result.txt'),
@@ -72,6 +108,7 @@ def launch(folder, runtime, inputs, save, hashes, pack_hash):
     with (folder/'stdout.log').open('xb') as out, (folder/'stderr.log').open('xb') as err:
         result = subprocess.run(list(map(str, command)), cwd=runtime, env=env, stdout=out, stderr=err)
     (folder/'exit-code.txt').write_text(str(result.returncode), encoding='ascii')
+    check_loader(result.returncode, EXE)
     require(digest(pack) == pack_hash and tree_hashes(save) == hashes, 'pack or source save changed')
     log = (folder/'stdout.log').read_text(encoding='utf-8', errors='replace')
     require(result.returncode == 0 and 'Benchmark: racing at ' in log and
@@ -98,10 +135,11 @@ def run(repo, pair, save):
                     benchmark=RACE, executable=digest(runtime/EXE), dcmod=digest(dcmod),
                     image=digest(inputs[0]), profile=digest(inputs[1]), patches=digest(inputs[2]))
     (root/'run.json').write_text(json.dumps(metadata, indent=2), encoding='utf-8')
-    subprocess.run([str(dcmod), 'archive','extract', PACK, '--verify', '--update',str(inputs[3]),
-                    '--base',str(inputs[4]), '-o',str(root/'source')], check=True, cwd=root)
+    env = child_env(runtime, repo)
+    source, stock_hash = stock_pack(repo, root, dcmod, inputs, env)
     out = root/'comparison'
-    report = prepare(dcmod, root/'source'/PACK, out)
+    report = prepare(dcmod, source, out, env=env)
+    require(report['control_sha256'] == stock_hash, 'stock pack changed during preparation')
     dlls = list(runtime.glob('*.dll'))
     require(dlls, 'prior runtime DLLs unavailable')
     for label in ('control','marker'):
@@ -112,7 +150,7 @@ def run(repo, pair, save):
             shutil.copyfile(binary, local/binary.name)
             require(digest(local/binary.name) == digest(binary), 'runtime copy differs')
         require(digest(local/EXE) == EXE_HASH, 'runtime executable changed')
-        launch(folder, local, inputs, save, hashes, report[label+'_sha256'])
+        launch(folder, local, inputs, save, hashes, report[label+'_sha256'], repo)
     print(f'Comparison captured in {out}. Compare the two chase views for three hollow octagons.')
 
 

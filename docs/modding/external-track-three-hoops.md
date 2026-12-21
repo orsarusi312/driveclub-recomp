@@ -13,13 +13,27 @@ a horizontal base. The center one is taller.
   body. The same guide reports that lifting Fraser Valley scenery left the road
   in place. These are historical findings from the project. We have no new
   gameplay capture for this marker yet.
-- [The real-data script](../../tools/modkit/tests/realdata.sh) doubles
-  `0008dd44e0ac42c5_0_BOOTShape` from the Ferrari 458 Italia pack using
-  `--own-buffers` and checks for 610 vertices and 1032 triangles. Its
-  [GLB edit](../../tools/modkit/tests/glbedit.py) duplicates all of both lists.
-  That gives an expected stock slot of 305 vertices and 516 triangles. The
-  boot is preferable to the main body because the body shares buffer mentions.
-  Our tool checks the actual local pack and refuses a different layout.
+- The first Windows run at `aea19a6` stopped at stock validation. Its scan
+  covered 522 slots and reported the five parts of `0008dd44e0ac42c5`.
+  Part 0 has the 305 vertices and 516 triangles expected from the older
+  [real-data test](../../tools/modkit/tests/realdata.sh). Parts 0 and 1
+  have disjoint vertex ranges but use the same position and attribute IDs.
+  Between the 18-byte records at 66 and 97 there are only 13 free bytes.
+  The same spacing recurs at 478/509 and 572/603. Two independent eight-byte
+  stream references cannot fit there. The scan also reports inconsistent
+  bindings on part 1. [IndependentMentions](../../tools/modkit/src/cmd_mesh.cpp)
+  checks that another part cannot inherit a reference being edited. Both
+  isolation and own-buffer allocation need that guarantee. Keep the guard.
+- Part 2 lacks a decoded UV. Parts 3 and 4 pass isolation. The selected
+  `0008dd44e0ac42c5_4_BOOTShape` spans 1.115 m across X and reaches Y 0.992 m,
+  compared with 0.749 m and 0.765 m for part 3. This gives a larger and higher
+  silhouette in the expected rear view. The report shows a direct Ferrari
+  scene-object dependency on the mesh. Which parts draw in chase view, their
+  materials and LOD selection still require the comparison.
+- The fixed part has 162 vertices (1132–1293) and 240 triangles (720 indices
+  starting at 235152). Its 44-byte attribute stream has UVs at byte 24 and
+  normals at 32. The last eight bytes remain opaque. No tangent interpretation
+  is assumed. The tool refuses a different target or unexpected bindings.
 - [The existing benchmark](../../src/runtime_benchmark.c) selects `fe_458`,
   a single-car Fraser Valley Forward time trial, noon, clear weather and the
   chase camera. `drive=none` leaves the player in control. Keeping the car still
@@ -51,12 +65,15 @@ archive-wide extraction, world scan, Blender install or debugger is needed.
 The existing `out\dcmod.exe` from donor validation already supports these flags.
 
 ```powershell
-Set-Location -LiteralPath 'H:\DC-Track-Test'
-if ((git branch --show-current) -cne 'feat/external-track-foundation') { throw 'Check the current branch' }
-git pull --ff-only https://github.com/orsarusi312/driveclub-recomp.git feat/external-track-foundation
-if ($LASTEXITCODE -ne 0) { throw 'Update failed. Preserve local changes.' }
-python .\tools\track_import\run_vehicle_marker.py
-if ($LASTEXITCODE -ne 0) { throw 'Stop at the failed check. Keep the new experiment folder.' }
+& {
+    $ErrorActionPreference = 'Stop'
+    Set-Location -LiteralPath 'H:\DC-Track-Test'
+    if ((git branch --show-current) -cne 'feat/external-track-foundation') { throw 'Check the current branch' }
+    git pull --ff-only https://github.com/orsarusi312/driveclub-recomp.git feat/external-track-foundation
+    if ($LASTEXITCODE -ne 0) { throw 'Update failed. Preserve local changes.' }
+    python .\tools\track_import\run_vehicle_marker.py
+    if ($LASTEXITCODE -ne 0) { throw 'Stop at the failed check. Keep the new experiment folder.' }
+}
 ```
 
 Only if dcmod is missing, build just that tool in MSYS2 CLANG64 before running
@@ -76,10 +93,14 @@ clones `work\road742-reader-consumer-123c703077484a289814451bdea22d5e\user`
 for each run. It clears inherited BB variables in each child, sets
 `BB_DMEM_MB=8056`, disables implicit Vulkan layers as in the prior run, and
 uses a single private mods folder. Inputs and runtime settings are recorded
-under a fresh `work\vehicle-marker-*` directory.
+under a fresh `work\vehicle-marker-*` directory. Child processes get the runtime
+directory, the existing multistream runtime and `H:\MSYS2\clang64\bin` on
+their DLL search path when present. The parent shell keeps its environment.
 
-1. The tool extracts only `vehicles/ferrari_458_italia.rpk` with archive
-   verification. It validates the control and replacement packs before launch.
+1. The tool reuses `work\vehicle-marker-10dunna4\source\vehicles\ferrari_458_italia.rpk`
+   after comparing its SHA-256 to the binary stream from `dcmod archive cat --verify`.
+   A mismatch stops the run. Only a missing cache triggers a fresh extraction
+   of that one file. Both packs must pass validation before launch.
 2. **Control.** Wait until racing starts and the chase camera shows the car.
    Keep the game focused, leave the controls alone and press **Print Screen**
    about five seconds into gameplay. Take another a few seconds later if needed.
@@ -120,15 +141,17 @@ faces when the native winding was used directly. The private mapped GLB
 reverses triangle order to follow the negative edge cross used by
 [ImportSub](../../tools/modkit/src/cmd_mesh.cpp). This convention is a
 source-based choice pending the visual check. `--isolate-buffers` creates
-fresh streams and appends indices. The tool checks old index bytes, new
+fresh streams and appends indices. A byte comparison permits changes in the
+mesh payload only to the two local stream IDs and ranges at records
+250, 415, 765 and 931 and the draw entry at 1341. The tool checks old index bytes, new
 ranges, sibling signatures, recorded offsets and a complete target re-export
 including position quantization, normals, UVs and triangle order. The control
 must be byte-identical to the extracted pack. Both runs must log the vehicle
 override, race start, matching benchmark result, exit and a new screenshot.
 The hashes and logs cannot prove individual pixel ownership.
 
-The automated checks use synthetic RPKs, including a second part sharing
-the original streams. Windows process tests simulate the launcher and its
+The automated checks use five-part synthetic RPKs with shared references,
+repeated records and an opaque attribute suffix. Windows process tests simulate the launcher and its
 outputs. They cover stale screenshots, missing override, failed benchmark,
 changed inputs and separate save copies. Blender 4.3.2 imported and rendered
 the generated marker locally with a preview material. The real pack and
