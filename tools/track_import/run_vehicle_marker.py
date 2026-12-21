@@ -13,12 +13,13 @@ import subprocess
 import sys
 import tempfile
 
-from vehicle_marker import PACK, check_loader, digest, prepare
+from vehicle_marker import PACK, check_loader, digest
+from vehicle_body_lift import prepare, vehicle_files
 from track_import import require
 
 PAIR = 'pair-draw-c84b4c0c50da4fa887e7ed6307439472'
 EXTRACTION = 'vehicle-marker-10dunna4'
-DLL_CACHE = 'multistream-ea121055b3cd415e84ce2f65990c6063'
+CLANG64 = Path(r'H:\MSYS2\clang64\bin')
 SAVE = 'road742-reader-consumer-123c703077484a289814451bdea22d5e'
 EXE = 'DriveClubGame.diagnostics.exe'
 EXE_HASH = '4d6e82c964bd06bd866ad8e38da0b5eb2ab9503749bde1bfe8ee69101fe7b2cf'
@@ -56,11 +57,10 @@ def tree_hashes(root):
     return result
 
 
-def child_env(runtime, repo):
+def child_env(dll_dir):
+    require(dll_dir.is_dir(), f'CLANG64 DLL directory unavailable: {dll_dir}')
     env = {k:v for k,v in os.environ.items() if not k.upper().startswith('BB_')}
-    paths = [runtime, repo/'work'/DLL_CACHE/'runtime', Path(repo.anchor)/'MSYS2/clang64/bin']
-    env['PATH'] = os.pathsep.join([str(p) for p in paths if p.is_dir()] +
-                                  ([env['PATH']] if env.get('PATH') else []))
+    env['PATH'] = os.pathsep.join([str(dll_dir)] + ([env['PATH']] if env.get('PATH') else []))
     return env
 
 
@@ -89,32 +89,62 @@ def stock_pack(repo, root, dcmod, inputs, env):
     return source, digest(source)
 
 
-def launch(folder, runtime, inputs, save, hashes, pack_hash, repo):
+def full_detail(repo, root, inputs, env, dll_dir):
+    """Use the actual launcher implementation, with no access to its settings directory."""
+    compiler = dll_dir/'clang++.exe'
+    require(compiler.is_file(), f'CLANG64 compiler missing: {compiler}')
+    output = root/'graphics'
+    exe = root/'vehicle-detail.exe'
+    build = [compiler, '-std=c++20', '-municode', '-O1', '-include', 'cstdlib',
+             repo/'tools/track_import/vehicle_detail.cpp', repo/'launcher/graphics.cpp',
+             repo/'launcher/datx.cpp', '-o', exe]
+    with (root/'detail.log').open('xb') as log:
+        for command in (build, [exe, inputs[3], inputs[4], output]):
+            result = subprocess.run(list(map(str,command)), env=env, cwd=root, stdout=log, stderr=log)
+            check_loader(result.returncode, command[0])
+            require(result.returncode == 0, f'full-detail preparation failed, see {root/"detail.log"}')
+    stamp = (output/'stamp.txt').read_text(encoding='ascii')
+    require(stamp.startswith('graphics-') and ' car 1 opponents 0 scenery 0 reflections 0 ' in stamp
+            and (output/'global.rpk').stat().st_size > 0, 'unexpected launcher graphics output')
+    return output, digest(output/'global.rpk')
+
+
+def launch(folder, runtime, inputs, save, hashes, pack_hash, dll_dir, graphics, global_hash):
     image, profile, patches, update, base = inputs
     user, mods = folder/'user', folder/'mods'
     pack = mods/PACK
     require(digest(pack) == pack_hash, 'unexpected loose pack before launch')
+    require(digest(graphics/'global.rpk') == global_hash, 'full-detail pack changed')
     shutil.copytree(save, user)
     require(tree_hashes(user) == hashes, 'cloned user files differ')
-    env = child_env(runtime, repo)
+    env = child_env(dll_dir)
     env.update(BB_DMEM_MB='8056', BB_BENCHMARK=RACE, BB_GPU_USER_DIR=str(user),
                BB_CONFIG=str(user/'driveclub.ini'), BB_TOGGLE_FILE=str(user/'toggles.txt'),
                BB_CRASH_DIR=str(folder), BB_BENCHMARK_OUT=str(folder/'result.txt'),
-               VK_LOADER_LAYERS_DISABLE='~implicit~')
+               BB_RPK_TRACE_FILE=str(folder/'trace.txt'), VK_LOADER_LAYERS_DISABLE='~implicit~')
     command = [runtime/EXE, image, '--content-profile', profile, '--patches', patches,
                '--app0', update, '--app0-base', base, '--user', user, '--mods', mods,
-               '--stub-unresolved', '--timeout', '420']
+               '--mods', graphics, '--stub-unresolved', '--timeout', '420']
     print(f'{folder.name}: keep the car stationary. Press Print Screen in chase view during the race.', flush=True)
     with (folder/'stdout.log').open('xb') as out, (folder/'stderr.log').open('xb') as err:
         result = subprocess.run(list(map(str, command)), cwd=runtime, env=env, stdout=out, stderr=err)
     (folder/'exit-code.txt').write_text(str(result.returncode), encoding='ascii')
     check_loader(result.returncode, EXE)
     require(digest(pack) == pack_hash and tree_hashes(save) == hashes, 'pack or source save changed')
+    require(digest(graphics/'global.rpk') == global_hash, 'full-detail pack changed during launch')
     log = (folder/'stdout.log').read_text(encoding='utf-8', errors='replace')
     require(result.returncode == 0 and 'Benchmark: racing at ' in log and
             'Benchmark: result mode=TimeTrial track=canada_road_circuit_02_n car=fe_458 ' in log
             and 'Benchmark: done, exiting' in log, 'benchmark did not finish the expected race')
     require('Runtime: replaced by mods folder: /app0/'+PACK in log, 'vehicle override not confirmed')
+    require('Runtime: replaced by mods folder: /app0/global.rpk' in log and ' car_detail=1 ' in log,
+            'full-detail graphics override or benchmark setting was not confirmed')
+    trace = [line for line in (folder/'stderr.log').read_text(encoding='utf-8', errors='replace').splitlines()
+             if 'RpkTrace:' in line]
+    (folder/'reads.txt').write_text('\n'.join(trace)+'\n', encoding='utf-8')
+    require(not any('MISMATCH' in line for line in trace), 'RPK trace mismatch, inspect reads.txt')
+    observed = any('position-prefix=verified' in line for line in trace)
+    print(f'{folder.name}: expected position prefix observed at file read = {observed}')
     shots = [p for p in (user/'screenshots').glob('DriveClub_*.png')
              if p.relative_to(user) not in hashes and p.stat().st_size > 0]
     require(shots, 'no fresh Print Screen PNG in this run')
@@ -123,45 +153,46 @@ def launch(folder, runtime, inputs, save, hashes, pack_hash, repo):
     print(f'{folder.name}: {len(shots)} new screenshot(s). Inspect visually before drawing conclusions.')
 
 
-def run(repo, pair, save):
+def run(repo, pair, save, dll_dir):
     dcmod = repo/'out/dcmod.exe'
+    env = child_env(dll_dir)
     inputs = read_inputs(pair/'launch.cmd')
-    runtime = pair/'runtime'
-    require(digest(runtime/EXE) == EXE_HASH, 'expected the original pair-draw executable')
+    exe = next((p for p in (pair/'runtime'/EXE, repo/'out'/EXE)
+                if p.is_file() and digest(p) == EXE_HASH), None)
+    require(exe, 'expected the verified diagnostics executable in pair/runtime or out')
     hashes = tree_hashes(save)
-    root = Path(tempfile.mkdtemp(prefix='vehicle-marker-', dir=repo/'work'))
+    root = Path(tempfile.mkdtemp(prefix='body-lift-', dir=repo/'work'))
     print(f'Writing only to {root}', flush=True)
+    graphics, global_hash = full_detail(repo, root, inputs, env, dll_dir)
     metadata = dict(commit=subprocess.check_output(['git','rev-parse','HEAD'], cwd=repo, text=True).strip(),
-                    benchmark=RACE, executable=digest(runtime/EXE), dcmod=digest(dcmod),
+                    benchmark=RACE, executable=digest(exe), dcmod=digest(dcmod), dll_dir=str(dll_dir),
+                    vehicle_packs=vehicle_files(dcmod, env, inputs), global_sha256=global_hash,
                     image=digest(inputs[0]), profile=digest(inputs[1]), patches=digest(inputs[2]))
     (root/'run.json').write_text(json.dumps(metadata, indent=2), encoding='utf-8')
-    env = child_env(runtime, repo)
     source, stock_hash = stock_pack(repo, root, dcmod, inputs, env)
     out = root/'comparison'
     report = prepare(dcmod, source, out, env=env)
     require(report['control_sha256'] == stock_hash, 'stock pack changed during preparation')
-    dlls = list(runtime.glob('*.dll'))
-    require(dlls, 'prior runtime DLLs unavailable')
     for label in ('control','marker'):
         folder = out/label
         local = folder/'runtime'
         local.mkdir()
-        for binary in [runtime/EXE, *dlls]:
-            shutil.copyfile(binary, local/binary.name)
-            require(digest(local/binary.name) == digest(binary), 'runtime copy differs')
+        # App-local DLLs override PATH on Windows. Copy only the verified EXE.
+        shutil.copyfile(exe, local/EXE)
         require(digest(local/EXE) == EXE_HASH, 'runtime executable changed')
-        launch(folder, local, inputs, save, hashes, report[label+'_sha256'], repo)
-    print(f'Comparison captured in {out}. Compare the two chase views for three hollow octagons.')
+        launch(folder, local, inputs, save, hashes, report[label+'_sha256'], dll_dir, graphics, global_hash)
+    print(f'Comparison captured in {out}. Look for bodywork raised relative to the glass and wheels.')
 
 
 if __name__ == '__main__':
     repo = Path(__file__).resolve().parents[2]
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument('--pair', type=Path, default=repo/'work'/PAIR)
+    parser.add_argument('--dll-dir', type=Path, default=CLANG64)
     parser.add_argument('--save', type=Path, default=repo/'work'/SAVE/'user')
     options = parser.parse_args()
     try:
         require(sys.platform == 'win32', 'requires Windows and the previous local installation')
-        run(repo, options.pair.absolute(), options.save.absolute())
+        run(repo, options.pair.absolute(), options.save.absolute(), options.dll_dir.absolute())
     except (OSError, ValueError, KeyError, subprocess.SubprocessError) as error:
         sys.exit(f'vehicle-marker stopped: {error}')

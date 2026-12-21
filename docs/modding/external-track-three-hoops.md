@@ -57,72 +57,13 @@ a horizontal base. The center one is taller.
   and lifetime work before the first comparison. This test changes no renderer
   or guest code.
 
-## One Windows comparison
+## Historical Windows result
 
-Use the existing Windows checkout and the preserved pair-draw directory.
-Close the game. In PowerShell run the following commands. No game build,
-archive-wide extraction, world scan, Blender install or debugger is needed.
-The existing `out\dcmod.exe` from donor validation already supports these flags.
-
-```powershell
-& {
-    $ErrorActionPreference = 'Stop'
-    Set-Location -LiteralPath 'H:\DC-Track-Test'
-    if ((git branch --show-current) -cne 'feat/external-track-foundation') { throw 'Check the current branch' }
-    git pull --ff-only https://github.com/orsarusi312/driveclub-recomp.git feat/external-track-foundation
-    if ($LASTEXITCODE -ne 0) { throw 'Update failed. Preserve local changes.' }
-    python .\tools\track_import\run_vehicle_marker.py
-    if ($LASTEXITCODE -ne 0) { throw 'Stop at the failed check. Keep the new experiment folder.' }
-}
-```
-
-Only if dcmod is missing, build just that tool in MSYS2 CLANG64 before running
-the Python command.
-
-```bash
-cd /h/DC-Track-Test
-bash tools/modkit/build.sh
-```
-
-The [runner](../../tools/track_import/run_vehicle_marker.py) reads the literal
-image, content, patch and two game directory paths from the earlier
-`work\pair-draw-c84b4c0c50da4fa887e7ed6307439472\launch.cmd`. It never runs
-that batch file. It checks the recorded image, patch and executable hashes
-and uses private copies of the executable and DLLs. It checks and separately
-clones `work\road742-reader-consumer-123c703077484a289814451bdea22d5e\user`
-for each run. It clears inherited BB variables in each child, sets
-`BB_DMEM_MB=8056`, disables implicit Vulkan layers as in the prior run, and
-uses a single private mods folder. Inputs and runtime settings are recorded
-under a fresh `work\vehicle-marker-*` directory. Child processes get the runtime
-directory, the existing multistream runtime and `H:\MSYS2\clang64\bin` on
-their DLL search path when present. The parent shell keeps its environment.
-
-1. The tool reuses `work\vehicle-marker-10dunna4\source\vehicles\ferrari_458_italia.rpk`
-   after comparing its SHA-256 to the binary stream from `dcmod archive cat --verify`.
-   A mismatch stops the run. Only a missing cache triggers a fresh extraction
-   of that one file. Both packs must pass validation before launch.
-2. **Control.** Wait until racing starts and the chase camera shows the car.
-   Keep the game focused, leave the controls alone and press **Print Screen**
-   about five seconds into gameplay. Take another a few seconds later if needed.
-   The [presenter](../../gpu/shadps4/video_core/renderer_vulkan/vk_presenter.cpp)
-   handles this key when the game is in front. Let the benchmark finish
-   automatically after the three-second warmup and 30 measured seconds.
-3. **Marker.** The second run starts after the control passes the checks. Repeat
-   the same screenshot procedure. The expected difference is three open
-   octagons, a taller center ring and a base above the rear deck. The boot
-   submesh itself is replaced. The existing car material determines the color.
-   A missing panel, lighting change or different camera alone does not count.
-4. Compare the two PNGs side by side. Both must show the same vehicle and
-   comparable gameplay view. A fresh PNG can still depict a menu or the wrong
-   camera. The runner cannot judge this. It never reports visual success.
-
-Return the new directory's `run.json`, `comparison/preparation.json`, both
-`comparison/*-slots.json` files and, from each of `comparison/control` and
-`comparison/marker`, the gameplay PNGs, `stdout.log`, `stderr.log`,
-`exit-code.txt` and `result.txt`. If a check fails, keep the printed error
-and available files and stop. Do not share packs, executable files, DLLs,
-prepared images or user folders. A normal launch outside this runner never
-uses these mods. Keep the evidence directory for comparison.
+The comparison at `288daeb` mounted the vehicle override. The five supplied
+screenshots showed no clear hoop silhouette. Keep the staged assets and
+screenshots as prior evidence. The runner now performs the
+[full-detail body comparison](external-track-body-lift.md). The original
+offline generator remains available in vehicle_marker.py.
 
 ## What the checks establish
 

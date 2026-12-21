@@ -1,7 +1,7 @@
 # External-road prototype
 
-For the first visible object, use the [three-hoop stock/marker comparison](../../docs/modding/external-track-three-hoops.md).
-It uses a documented rigid vehicle slot and leaves the world experiment available separately.
+Use the [full-detail Ferrari body comparison](../../docs/modding/external-track-body-lift.md) for the current visual test.
+The earlier [three-hoop comparison](../../docs/modding/external-track-three-hoops.md) remains documented.
 
 Start with the [technical report](../../docs/modding/external-track-report.md),
 [Windows 11 guide](../../docs/modding/external-track-windows.md), and
