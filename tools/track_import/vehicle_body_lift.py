@@ -1,5 +1,5 @@
 # SPDX-License-Identifier: GPL-2.0-or-later
-"""Ferrari exterior positive control. Only Y in one existing position span may change."""
+"""Shared Ferrari body staging and the verified Y-only regression baseline."""
 import hashlib
 import json
 import math
@@ -8,6 +8,7 @@ import shutil
 import struct
 import subprocess
 
+import vehicle_star
 from prepare_resource_trace import digest, manifest
 from track_import import require
 from vehicle_marker import PACK, TARGET as BOOT, check_loader
@@ -57,7 +58,7 @@ def material_hints(source, slot, listing):
     return hints
 
 
-def plan(source, slot, peers):
+def validate_body(source, slot, peers):
     """Independence here means disjoint rows. No buffer ID is being rebound."""
     require(slot['target'] == BODY and slot['mesh_resource'] == BODY[:16] and
             slot['vertices'] == 9348 and slot['triangles'] == 14152 and
@@ -91,7 +92,11 @@ def plan(source, slot, peers):
             'bad body index range')
     indices = struct.unpack(f'<{count}H', read_at(source, ib['offset']+28+2*first, count*2))
     require(min(indices) >= lo and max(indices) <= hi, 'index outside body span')
-    start = vb['offset'] + 28 + lo*stride
+    return vb['offset'] + 28 + lo*stride
+
+
+def lift_rows(source, start, slot):
+    stride, half = slot['position_stride'], slot['position_half_float']
     rows = bytearray(read_at(source, start, 9348*stride))
     coord = struct.Struct('<e' if half else '<f')
     for at in range(0, len(rows), stride):
@@ -99,27 +104,28 @@ def plan(source, slot, peers):
         value, = coord.unpack_from(rows, y)
         require(math.isfinite(value) and abs(value) < 5, 'unexpected local Y')
         coord.pack_into(rows, y, value+LIFT)
-    return start, rows
+    return rows
 
 
-def check_bytes(control, marker, start, rows):
+def check_bytes(control, marker, edits):
     # Compute the whole expected file hash independently of the staged write.
     expected = hashlib.sha256()
     with control.open('rb') as f:
-        remaining = start
-        while remaining:
-            part = f.read(min(remaining, 1024*1024))
-            require(part, 'short control pack')
-            expected.update(part)
-            remaining -= len(part)
-        expected.update(rows)
-        f.seek(start+len(rows))
+        for start, rows in sorted(edits):
+            require(f.tell() <= start and start+len(rows) <= control.stat().st_size,
+                    'overlapping or invalid body edits')
+            while f.tell() < start:
+                part = f.read(min(start-f.tell(), 1024*1024))
+                require(part, 'short control pack')
+                expected.update(part)
+            expected.update(rows)
+            f.seek(start+len(rows))
         for block in iter(lambda: f.read(1024*1024), b''):
             expected.update(block)
     require(expected.hexdigest() == digest(marker), 'unexpected changes outside planned body edit')
 
 
-def prepare(dcmod, source, out, *, env):
+def prepare(dcmod, source, out, *, env, star=False):
     out.mkdir(parents=True, exist_ok=False)
     original = digest(source)
     materials = {}
@@ -129,6 +135,8 @@ def prepare(dcmod, source, out, *, env):
         require('1 packs checked, 0 failed; resources whose payload names another identifier: 0'
                 in verify.splitlines(), f'{label} pack verification failed: {verify}')
         filters = ['--target', BOOT] if label == 'stock' else []
+        if star and label == 'stock':
+            filters.extend(['--target', '*_BOOT_LOD*'])
         report = dc(dcmod, env, 'mesh', 'scan', pack, '--target', BODY, *filters)
         (out/f'{label}-body.json').write_text(report, encoding='utf-8')
         rows = json.loads(report)['slots']
@@ -136,45 +144,71 @@ def prepare(dcmod, source, out, *, env):
         require(len(targets) == 1, 'missing or ambiguous main body')
         if label == 'stock':
             for row in rows:
+                if row['target'] not in (BODY, BOOT):
+                    continue
                 listing = dc(dcmod, env, 'mesh', 'materials', pack, row['target'])
                 materials[row['target']] = material_hints(pack, row, listing)
         return targets[0]
 
     before = inspect(source, 'stock')
-    names = before['shared_buffer_slots']
-    require(len(names) <= 128 and all(re.fullmatch(r'[0-9a-f]{16}_\d+_[^*?]+', n) for n in names),
+    names = sorted(set(before['shared_buffer_slots']) |
+                   (set(before['shared_index_buffer_slots']) if star else set()))
+    require(len(names) <= 1024 and all(re.fullmatch(r'[0-9a-f]{16}_\d+_[^*?]{1,128}', n) for n in names),
             'unexpected body sharing list')
     peers = []
-    if names:
-        filters = [arg for name in names for arg in ('--target', name)]
-        peers = json.loads(dc(dcmod, env, 'mesh', 'scan', source, *filters))['slots']
-    audit = [{k:p[k] for k in ('target','position_buffer','vertex_first','vertex_last')} for p in peers]
+    for offset in range(0, len(names), 64):
+        filters = [arg for name in names[offset:offset+64] for arg in ('--target', name)]
+        peers.extend(json.loads(dc(dcmod, env, 'mesh', 'scan', source, *filters))['slots'])
+    require(sorted(p['target'] for p in peers) == names, 'missing or duplicate sharing peers')
+    audit = [{k:p[k] for k in ('target','position_buffer','vertex_first','vertex_last',
+                              'relocation_buffers','index_buffer','index_first','index_count')} for p in peers]
     (out/'sharing.json').write_text(json.dumps(audit, indent=2), encoding='utf-8')
-    start, rows = plan(source, before, peers)
+    start = validate_body(source, before, [p for p in peers if p['target'] in before['shared_buffer_slots']])
+
+    def run(*args):
+        return dc(dcmod, env, *args)
+
+    if star:
+        edits, mesh = vehicle_star.plan(source, out, before, peers, start, run)
+    else:
+        edits = [(start, lift_rows(source, start, before))]
     control, marker = (out/label/'mods'/PACK for label in ('control','marker'))
     for path in (control, marker):
         path.parent.mkdir(parents=True)
         shutil.copyfile(source, path)
     with marker.open('r+b') as f:
-        f.seek(start)
-        f.write(rows)
+        for offset, data in edits:
+            f.seek(offset)
+            f.write(data)
     after = inspect(marker, 'marker')
     require(digest(source) == digest(control) == original != digest(marker), 'control hash changed')
-    check_bytes(control, marker, start, rows)
+    check_bytes(control, marker, edits)
     require(before['draw_probe_signature'] != after['draw_probe_signature'], 'unchanged position prefix')
     for field in ('target','mesh_record_offsets','draw_record_offsets','source_file_spans',
                   'vertex_first','vertex_last','index_first','index_count','relocation_buffers'):
         require(before[field] == after[field], f'unexpected {field} change')
-    for a,b in zip(before['vertex_bounds'], after['vertex_bounds']):
-        require(a[0] == b[0] and a[2] == b[2] and abs(b[1]-a[1]-LIFT) < .003,
-                'unexpected body bounds after lift')
+    if star:
+        vehicle_star.verify(out, marker, after, mesh, run)
+    else:
+        for a,b in zip(before['vertex_bounds'], after['vertex_bounds']):
+            require(a[0] == b[0] and a[2] == b[2] and abs(b[1]-a[1]-LIFT) < .003,
+                    'unexpected body bounds after lift')
     for label, path, slot in (('control', control, before), ('marker', marker, after)):
         (out/label/'trace.txt').write_bytes(manifest(slot, path, PACK).encode('ascii'))
-    report = dict(target=BODY, lift_metres=LIFT, position_buffer=before['position_buffer'],
+    report = dict(target=BODY, position_buffer=before['position_buffer'],
                   nearest_material_hints=materials,
                   control_sha256=original, marker_sha256=digest(marker), stock_bounds=before['vertex_bounds'],
-                  lifted_bounds=after['vertex_bounds'], peers_checked=len(peers),
+                  peers_checked=len(peers),
                   body_lod_neighbors=sorted({s.split('_',1)[0] for s in before['shared_index_buffer_slots']
                                              if '_BODY_LOD' in s}), runtime_verified=False)
+    if star:
+        stock = json.loads((out/'stock-body.json').read_text(encoding='utf-8'))
+        report.update(experiment='body-star', geometry_sha256=digest(out/'star.glb'),
+                      readback_verified=True, marker_bounds=after['vertex_bounds'],
+                      named_boot_lod_slots=[r['target'] for r in stock['slots'] if '_BOOT_LOD' in r['target']],
+                      edit_spans=[[start, len(data)] for start,data in edits],
+                      vertices=after['vertices'], triangles=after['triangles'])
+    else:
+        report.update(lift_metres=LIFT, lifted_bounds=after['vertex_bounds'])
     (out/'preparation.json').write_text(json.dumps(report, indent=2)+'\n', encoding='utf-8')
     return report

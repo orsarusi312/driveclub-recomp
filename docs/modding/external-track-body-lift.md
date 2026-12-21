@@ -1,5 +1,12 @@
 # Ferrari full-detail exterior comparison
 
+**Verified Windows baseline at `a54c93c5acc5d88c6d85a5e8bcb7da788b01ffb3`.**
+The user-supplied control at 128 km/h (0:05.100) has continuous bodywork.
+At 127 km/h (0:05.166) the lifted roof frame and rear quarters are visibly
+separated from the glass, lights and bumper. This establishes a visible
+position edit under full detail. Preserve the original captures and run
+directory privately. The next test is [original geometry](external-track-body-star.md).
+
 The five supplied chase screenshots show no unambiguous three-hoop silhouette.
 Speed, vehicle pose, camera distance, lighting and damage vary. They cannot be
 subtracted as aligned frames. The reported Ferrari override proves file
@@ -54,7 +61,7 @@ Y edits. dcmod verifies and rescans it. Per-record nearest material IDs in
 preparation.json follow the dcmod material lookup heuristic. They are hints
 about the body and boot, not proof of shader execution.
 
-## One Windows action
+## Archived regression command
 
 Close the game. In PowerShell run the following block.
 
@@ -65,7 +72,7 @@ Close the game. In PowerShell run the following block.
     if ((git branch --show-current) -cne 'feat/external-track-foundation') { throw 'Wrong branch' }
     git pull --ff-only https://github.com/orsarusi312/driveclub-recomp.git feat/external-track-foundation
     if ($LASTEXITCODE -ne 0) { throw 'Update failed' }
-    python .\tools\track_import\run_vehicle_marker.py --dll-dir 'H:\MSYS2\clang64\bin'
+    python .\tools\track_import\run_vehicle_marker.py --experiment lift --dll-dir 'H:\MSYS2\clang64\bin'
     if ($LASTEXITCODE -ne 0) { throw 'Stop and keep the new experiment directory' }
 }
 ```

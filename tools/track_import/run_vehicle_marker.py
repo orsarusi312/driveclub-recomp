@@ -153,7 +153,7 @@ def launch(folder, runtime, inputs, save, hashes, pack_hash, dll_dir, graphics, 
     print(f'{folder.name}: {len(shots)} new screenshot(s). Inspect visually before drawing conclusions.')
 
 
-def run(repo, pair, save, dll_dir):
+def run(repo, pair, save, dll_dir, experiment='star'):
     dcmod = repo/'out/dcmod.exe'
     env = child_env(dll_dir)
     inputs = read_inputs(pair/'launch.cmd')
@@ -161,17 +161,17 @@ def run(repo, pair, save, dll_dir):
                 if p.is_file() and digest(p) == EXE_HASH), None)
     require(exe, 'expected the verified diagnostics executable in pair/runtime or out')
     hashes = tree_hashes(save)
-    root = Path(tempfile.mkdtemp(prefix='body-lift-', dir=repo/'work'))
+    root = Path(tempfile.mkdtemp(prefix=f'body-{experiment}-', dir=repo/'work'))
     print(f'Writing only to {root}', flush=True)
     graphics, global_hash = full_detail(repo, root, inputs, env, dll_dir)
     metadata = dict(commit=subprocess.check_output(['git','rev-parse','HEAD'], cwd=repo, text=True).strip(),
-                    benchmark=RACE, executable=digest(exe), dcmod=digest(dcmod), dll_dir=str(dll_dir),
+                    benchmark=RACE, experiment=experiment, executable=digest(exe), dcmod=digest(dcmod), dll_dir=str(dll_dir),
                     vehicle_packs=vehicle_files(dcmod, env, inputs), global_sha256=global_hash,
                     image=digest(inputs[0]), profile=digest(inputs[1]), patches=digest(inputs[2]))
     (root/'run.json').write_text(json.dumps(metadata, indent=2), encoding='utf-8')
     source, stock_hash = stock_pack(repo, root, dcmod, inputs, env)
     out = root/'comparison'
-    report = prepare(dcmod, source, out, env=env)
+    report = prepare(dcmod, source, out, env=env, star=experiment == 'star')
     require(report['control_sha256'] == stock_hash, 'stock pack changed during preparation')
     for label in ('control','marker'):
         folder = out/label
@@ -181,18 +181,20 @@ def run(repo, pair, save, dll_dir):
         shutil.copyfile(exe, local/EXE)
         require(digest(local/EXE) == EXE_HASH, 'runtime executable changed')
         launch(folder, local, inputs, save, hashes, report[label+'_sha256'], dll_dir, graphics, global_hash)
-    print(f'Comparison captured in {out}. Look for bodywork raised relative to the glass and wheels.')
+    cue = 'a hollow five-point star between two rings' if experiment == 'star' else 'raised bodywork'
+    print(f'Comparison captured in {out}. Look for {cue}.')
 
 
 if __name__ == '__main__':
     repo = Path(__file__).resolve().parents[2]
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument('--pair', type=Path, default=repo/'work'/PAIR)
+    parser.add_argument('--experiment', choices=('star', 'lift'), default='star')
     parser.add_argument('--dll-dir', type=Path, default=CLANG64)
     parser.add_argument('--save', type=Path, default=repo/'work'/SAVE/'user')
     options = parser.parse_args()
     try:
         require(sys.platform == 'win32', 'requires Windows and the previous local installation')
-        run(repo, options.pair.absolute(), options.save.absolute(), options.dll_dir.absolute())
+        run(repo, options.pair.absolute(), options.save.absolute(), options.dll_dir.absolute(), options.experiment)
     except (OSError, ValueError, KeyError, subprocess.SubprocessError) as error:
         sys.exit(f'vehicle-marker stopped: {error}')

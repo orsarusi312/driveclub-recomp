@@ -1,7 +1,7 @@
 # External-road prototype
 
-Use the [full-detail Ferrari body comparison](../../docs/modding/external-track-body-lift.md) for the current visual test.
-The earlier [three-hoop comparison](../../docs/modding/external-track-three-hoops.md) remains documented.
+Use the [original star and rings](../../docs/modding/external-track-body-star.md) for the current visual test.
+The [full-detail Ferrari lift](../../docs/modding/external-track-body-lift.md) is the verified regression baseline.
 
 Start with the [technical report](../../docs/modding/external-track-report.md),
 [Windows 11 guide](../../docs/modding/external-track-windows.md), and

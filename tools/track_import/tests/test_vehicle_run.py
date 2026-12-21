@@ -125,7 +125,8 @@ class ComparisonTests(unittest.TestCase):
         (prior/'runtime').mkdir(parents=True)
         (prior/'runtime'/'stale.dll').write_bytes(b'old')
 
-        def prepare(dcmod, source, folder, env):
+        def prepare(dcmod, source, folder, env, star):
+            self.assertTrue(star)
             for label in ('control','marker'):
                 (folder/label).mkdir(parents=True)
             return dict(control_sha256='abc', marker_sha256='def')
