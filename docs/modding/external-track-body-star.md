@@ -34,20 +34,52 @@ triangles for the native convention and adds the original first vertex to
 each local index. The existing index buffer receives exactly 42,456 uint16
 indices within the original interval.
 
-The only target is `0008a48ef19c8161_4_BODYShape`. The stager checks all
-recognized peers sharing its position, attribute or index streams. Sharing
-a resource ID is allowed. Overlapping rows or index ranges stop preparation.
-Position and index spans come from dcmod. The attribute header must be unique
-and agree with the resource returned by `dcmod rpk locate`. The write uses
-the decoded normal and UV offsets. It preserves the upper two normal bits,
-undecoded fields and every byte beyond the supported prefix. Material and
-opaque tangent behavior remain game-dependent.
+## Why the first preparation stopped
 
-No IDs, dependencies, draw records, LOD tables, transforms or buffer sizes
-change. The expected file digest includes all bytes outside the three edited
-regions. Both packs must pass dcmod verification. The target is exported again
-and compared with the original design for indices, positions, normals and UVs.
-A passing readback proves serialization only.
+The Windows stock report for `0008a48ef19c8161_4_BODYShape` shows four
+records at mesh offsets 190, 725, 1272 and 2065 and a draw at 2957.
+[`FindSubs`](../../tools/modkit/src/cmd_mesh.cpp) groups records by inferred
+position ID, index ID and both ranges. It then compares explicit mentions of
+other vertex streams between consecutive recognized records. Only that second
+comparison emits `inconsistent_stream_bindings_across_records`. Of the 12
+listed vertex streams only one other stream has 37,433 rows. It is
+`0003bb8ab8d7f798`, stride 44, with decoded normal and UV offsets 24 and 28
+and an opaque suffix at 36. Its explicit mentions vary. The aggregate report
+does not say which block omits the mention or whether the game inherits it.
+`IndependentMentions` also rejects relocating missing or reused references.
+Both general importer restrictions remain active.
+
+The reported layout permits a narrower edit. The Windows reports identify
+28 position peers and 236 index peers, including 27 common to both lists.
+None of the 237 recognized peers overlaps either proposed edit on the same
+resource. The limits below are exclusive. File offsets describe this particular
+extraction only and are recalculated from the verified pack on every run.
+
+| Resource | Elements | File bytes | Length |
+|---|---|---|---:|
+| `000358697e5a4690` float32 XYZ | [706, 10054) | [975529, 1087705) | 112176 |
+| `0004ba5ff2875f1a` uint16 indices | [9282, 51738) | [3082002, 3166914) | 84912 |
+
+Parts 5 and 3 meet the lower and upper position boundaries respectively.
+Parts 3 and 5 meet the lower and upper index boundaries. The stager checks
+each interval against peers using that resource, including index-only peers.
+The audit covers recognized draws. Other native references remain unknown.
+
+For this exact layout and blocker pair, `xyz-indices` checks the four raw
+range records and draw table, records the preceding ID offsets in
+`binding-records.json` and checks for mixed attribute mentions before staging.
+The offsets are evidence of serialized mentions only. The plan writes only
+XYZ and indices in the marker copy. The entire attribute stream stays stock.
+Expect possible odd shading or texture coordinates. No IDs, dependencies,
+materials, draw records, LOD tables, transforms or buffer sizes change.
+Other layouts with inconsistent bindings remain blocked. Coherent layouts
+retain the prior three-span plan with its separate normal/UV checks.
+
+The stager verifies both packs and checks the entire marker hash against
+stock plus the planned edits. It rescans the result, compares every native
+XYZ and rebased index to the authored design and exports `readback.glb`.
+The export may contain inherited normals and UVs. The generated `star.glb`
+has the authored ones. A passing native readback proves serialization only.
 
 ## One Windows comparison
 
@@ -67,13 +99,15 @@ Close the game and run this PowerShell block from the existing checkout.
 
 The runner creates `work/body-star-*`. It builds the small graphics helper,
 reuses verified stock data and stages both runs before starting the game.
+For the reported pack expect `Star verified locally: xyz-indices, 237 peers checked`.
 Leave the car stationary with the game focused. Press Print Screen around
 five seconds into each race. The control exits automatically before the
 marker run. Keep the same chase view in both. The lift is available explicitly
 as a regression mode and is never part of this sequence.
 
 Return the two gameplay PNGs, run.json, graphics/stamp.txt,
-comparison/preparation.json, comparison/sharing.json, comparison/*-body.json
+comparison/preparation.json, comparison/binding-records.json,
+comparison/sharing.json, comparison/*-body.json
 and each run's stdout.log, stderr.log, result.txt and reads.txt. On failure,
 keep the console error and any available reports. Keep packs, saves, binaries
 and private re-exports local.

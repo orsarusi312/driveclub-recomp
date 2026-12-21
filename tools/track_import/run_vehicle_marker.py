@@ -173,6 +173,9 @@ def run(repo, pair, save, dll_dir, experiment='star'):
     out = root/'comparison'
     report = prepare(dcmod, source, out, env=env, star=experiment == 'star')
     require(report['control_sha256'] == stock_hash, 'stock pack changed during preparation')
+    if experiment == 'star':
+        print(f"Star verified locally: {report['write_mode']}, {report['peers_checked']} peers checked",
+              flush=True)
     for label in ('control','marker'):
         folder = out/label
         local = folder/'runtime'

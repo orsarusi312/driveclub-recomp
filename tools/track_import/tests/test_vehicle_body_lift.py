@@ -179,6 +179,145 @@ class LiftTests(unittest.TestCase):
     def test_star_half(self):
         self.check_star(True)
 
+    def build_report_layout(self):
+        """Original synthetic data with the reported Ferrari counts and boundaries."""
+        self.build(opaque=True)
+        folder = self.root/'src'
+        file = folder/'pack.json'
+        doc = json.loads(file.read_text())
+        fmt, pos, attr, index, mesh, _ = doc['resources']
+        pos['id'], attr['id'], index['id'] = mesh['deps'] = [
+            '000358697e5a4690', '0003bb8ab8d7f798', '0004ba5ff2875f1a']
+        fmt['id'] = '000259825123d157'
+        attr['deps'] = [fmt['id']]
+        for row in (fmt, pos, attr, index):
+            path = folder/row['file']
+            data = bytearray(path.read_bytes())
+            struct.pack_into('<Q', data, 8, int(row['id'], 16))
+            if row is not fmt:
+                n = 524283 if row is index else 37433
+                struct.pack_into('<I', data, 24, n)
+                stride, = struct.unpack_from('<H', data, 22)
+                if row is attr:
+                    struct.pack_into('<I', data, 28+24, 0xc0000000 | (511<<10))
+                data = data[:28] + data[28:28+stride]*n
+            path.write_bytes(data)
+        data = bytearray(3309)
+        data[:20] = (folder/mesh['file']).read_bytes()[:20]
+        ib = bytearray((folder/index['file']).read_bytes())
+        spans = [(0,3,0,3), (3,3,3,3), (6,3,6,3), (10054,328,8322,960),
+                 (706,9348,9282,42456), (646,60,51738,204)]
+        ids = [int(v,16) for v in mesh['deps']]
+        for i, (lo, size, first, count) in enumerate(spans):
+            struct.pack_into(f'<{count}H', ib, 28+2*first, *(lo+j%size for j in range(count)))
+            for at in ([190,725,1272,2065] if i == 4 else [52+32*i if i < 4 else 2200]):
+                if at == 725:  # omit the attribute ID in just one block
+                    struct.pack_into('<QQ', data, at-16, ids[0], ids[2])
+                elif i not in (1,2,3):
+                    struct.pack_into('<QQQ', data, at-24, *ids)
+                struct.pack_into('<BBIIII', data, at, 2,3,lo,lo+size-1,first,count)
+            struct.pack_into('<5I', data, 2957+(i-4)*20, 3,lo,0,first,count)
+        (folder/mesh['file']).write_bytes(data)
+        (folder/index['file']).write_bytes(ib)
+        file.write_text(json.dumps(doc))
+        self.source = self.root/'reported.rpk'
+        self.cli('rpk','build',folder,'-o',self.source)
+
+    def test_star_conflicting_attributes_only_changes_exclusive_xyz_and_indices(self):
+        self.build_report_layout()
+        stock = self.source.read_bytes()
+        with patch.object(star, 'attribute_start', side_effect=AssertionError):
+            report = lift.prepare(self.exe,self.source,self.out,env=None,star=True)
+        slot = json.loads((self.out/'stock-body.json').read_text())['slots'][0]
+        self.assertEqual(set(slot['blockers']), {star.INCONSISTENT, star.SHARED})
+        self.assertFalse(slot['compatible'])
+        self.assertTrue(slot['partial_layout'])
+        hints = json.loads((self.out/'binding-records.json').read_text())
+        self.assertEqual([h['mentions']['attribute_buffer']['explicit_in_block'] for h in hints],
+                         [True,False,True,True])
+        self.assertEqual(report['write_mode'], 'xyz-indices')
+        self.assertTrue(report['attributes_preserved'])
+        self.assertTrue(report['readback_verified'])
+        self.assertFalse(report['runtime_verified'])
+        self.assertEqual(self.source.read_bytes(),stock)
+        self.assertEqual((self.out/'control/mods'/lift.PACK).read_bytes(),stock)
+        marker = self.out/'marker/mods'/lift.PACK
+        modified = bytearray(marker.read_bytes())
+        vb, ib = slot['source_file_spans'][1:]
+        start, first = vb['offset']+28+706*12, ib['offset']+28+9282*2
+        self.assertEqual(report['edit_spans'], [[start,112176],[first,84912]])
+        mesh = star.native_winding(star.glb.read_glb(self.out/'star.glb'))
+        self.assertEqual(struct.unpack_from('<42456H',modified,first),
+                         tuple(706+i for i in mesh['indices']))
+        for at, length in report['edit_spans']:
+            self.assertNotEqual(modified[at:at+length],stock[at:at+length])
+            modified[at:at+length] = stock[at:at+length]
+        self.assertEqual(modified,stock)
+        # Inherited shading data differs from the authored normals and UVs.
+        exported = star.glb.read_glb(self.out/'readback.glb')
+        self.assertEqual(exported['positions'],mesh['positions'])
+        self.assertEqual(exported['indices'],mesh['indices'])
+        self.assertNotEqual(exported['normals'],mesh['normals'])
+        self.assertNotEqual(exported['uvs'],mesh['uvs'])
+
+    def test_conflicting_attributes_still_require_exact_disjoint_geometry(self):
+        self.build_report_layout()
+        rows = json.loads(self.cli('mesh','scan',self.source))['slots']
+        slot = next(r for r in rows if r['target'] == lift.BODY)
+        peers = [r for r in rows if r is not slot]
+        star.audit_geometry_only(slot,peers)
+        for change in [dict(blockers=slot['blockers']+['unmatched_vertex_stream_in_draw_block']),
+                       dict(mesh_record_offsets=[190,725]), dict(position_half_float=True),
+                       dict(index_buffer='0004000000000012'), dict(index_first=9283)]:
+            with self.assertRaisesRegex(ValueError,'unsafe body binding'):
+                star.audit_geometry_only(dict(slot,**change),peers)
+        with self.assertRaisesRegex(ValueError,'incomplete'):
+            star.audit_geometry_only(slot,peers[:-1])
+        for change in [dict(vertex_first=10053),dict(index_first=8323),dict(index_first=-1)]:
+            altered = [dict(r,**change) if r['index_first']==8322 else r for r in peers]
+            with self.assertRaisesRegex(ValueError,'unsafe .* peer'):
+                star.audit_geometry_only(slot,altered)
+        for at in (725,2957):
+            raw = bytearray(self.source.read_bytes())
+            raw[slot['source_file_spans'][0]['offset']+at] ^= 1
+            damaged = self.root/'damaged.rpk'
+            damaged.write_bytes(raw)
+            with self.assertRaisesRegex(ValueError,'mismatch'):
+                star.check_records(damaged,self.root,slot,peers)
+
+        # If all four blocks name the attribute explicitly the stale report
+        # must not authorize this plan.
+        raw = bytearray(self.source.read_bytes())
+        struct.pack_into('<Q',raw,slot['source_file_spans'][0]['offset']+725-24,
+                         int(slot['attribute_buffer'],16))
+        damaged.write_bytes(raw)
+        with self.assertRaisesRegex(ValueError,'attribute mentions'):
+            star.check_records(damaged,self.root,slot,peers)
+
+    def test_report_peer_mix_and_independent_index_limits(self):
+        self.build_report_layout()
+        slot = json.loads(self.cli('mesh','scan',self.source,'--target',lift.BODY))['slots'][0]
+        # 27 share both resources, one shares only XYZ and 209 only the IB.
+        # WINDOW_B2's range is valid only against its own, different IB.
+        peers = []
+        for i in range(237):
+            pos = slot['position_buffer'] if i < 28 else 'other-vb'
+            peers.append(dict(target=f'peer{i}', position_buffer=pos, relocation_buffers=[pos],
+                              vertex_first=3*i, vertex_last=3*i+2, index_buffer=slot['index_buffer'],
+                              index_first=3*i, index_count=3))
+        peers[27].update(index_buffer='0004a05e344ee4a1',index_first=524280,index_count=6,
+                         vertex_first=37427,vertex_last=37432)
+        slot['shared_buffer_slots'] = [r['target'] for r in peers[:28]]
+        slot['shared_index_buffer_slots'] = [r['target'] for r in peers if r is not peers[27]]
+        star.audit_geometry_only(slot,peers)
+        peers[-1]['index_first'] = 51737
+        with self.assertRaisesRegex(ValueError,'unsafe index peer'):
+            star.audit_geometry_only(slot,peers)
+        peers[-1]['index_first'] = 51738
+        peers[27]['vertex_first'] = 10053
+        with self.assertRaisesRegex(ValueError,'unsafe position peer'):
+            star.audit_geometry_only(slot,peers)
+
     def test_shared_index_or_attribute_rejected(self):
         self.build()
         row = json.loads(self.cli('mesh','scan',self.source,'--target',lift.BODY))['slots'][0]

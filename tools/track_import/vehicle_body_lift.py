@@ -169,7 +169,7 @@ def prepare(dcmod, source, out, *, env, star=False):
         return dc(dcmod, env, *args)
 
     if star:
-        edits, mesh = vehicle_star.plan(source, out, before, peers, start, run)
+        edits, mesh, geometry_only = vehicle_star.plan(source, out, before, peers, start, run)
     else:
         edits = [(start, lift_rows(source, start, before))]
     control, marker = (out/label/'mods'/PACK for label in ('control','marker'))
@@ -188,7 +188,10 @@ def prepare(dcmod, source, out, *, env, star=False):
                   'vertex_first','vertex_last','index_first','index_count','relocation_buffers'):
         require(before[field] == after[field], f'unexpected {field} change')
     if star:
-        vehicle_star.verify(out, marker, after, mesh, run)
+        for field in ('blockers', 'position_stride', 'position_half_float',
+                      'shared_buffer_slots', 'shared_index_buffer_slots'):
+            require(before[field] == after[field], f'body {field} changed')
+        vehicle_star.verify(out, marker, after, mesh, run, geometry_only)
     else:
         for a,b in zip(before['vertex_bounds'], after['vertex_bounds']):
             require(a[0] == b[0] and a[2] == b[2] and abs(b[1]-a[1]-LIFT) < .003,
@@ -204,6 +207,10 @@ def prepare(dcmod, source, out, *, env, star=False):
     if star:
         stock = json.loads((out/'stock-body.json').read_text(encoding='utf-8'))
         report.update(experiment='body-star', geometry_sha256=digest(out/'star.glb'),
+                      write_mode='xyz-indices' if geometry_only else 'xyz-normals-uv-indices',
+                      attributes_preserved=geometry_only,
+                      readback_fields=['positions','indices'] if geometry_only else
+                                      ['positions','indices','normals','uvs'],
                       readback_verified=True, marker_bounds=after['vertex_bounds'],
                       named_boot_lod_slots=[r['target'] for r in stock['slots'] if '_BOOT_LOD' in r['target']],
                       edit_spans=[[start, len(data)] for start,data in edits],

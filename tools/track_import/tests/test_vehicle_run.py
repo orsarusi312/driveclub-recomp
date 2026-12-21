@@ -129,7 +129,8 @@ class ComparisonTests(unittest.TestCase):
             self.assertTrue(star)
             for label in ('control','marker'):
                 (folder/label).mkdir(parents=True)
-            return dict(control_sha256='abc', marker_sha256='def')
+            return dict(control_sha256='abc', marker_sha256='def', write_mode='xyz-indices',
+                        peers_checked=237)
 
         with patch.object(runner,'read_inputs',return_value=self.inputs), \
              patch.object(runner,'full_detail',return_value=(out,'test-global')), \
