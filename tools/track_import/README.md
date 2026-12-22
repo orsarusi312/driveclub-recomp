@@ -1,7 +1,8 @@
 # External-road prototype
 
-Use the [original star and rings](../../docs/modding/external-track-body-star.md) for the current visual test.
-The [full-detail Ferrari lift](../../docs/modding/external-track-body-lift.md) is the verified regression baseline.
+Use the [stationary world star](../../docs/modding/external-track-world-star.md) for the current visual test.
+The [original star and rings](../../docs/modding/external-track-body-star.md) and
+[full-detail Ferrari lift](../../docs/modding/external-track-body-lift.md) are verified Windows baselines.
 
 Start with the [technical report](../../docs/modding/external-track-report.md),
 [Windows 11 guide](../../docs/modding/external-track-windows.md), and

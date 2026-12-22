@@ -1,5 +1,13 @@
 # Original geometry in the full-detail Ferrari draw
 
+**Windows visual baseline, commit `6ca805777c9278aa4007ac5c1b8632e044bd50ad`.**
+The supplied modified chase frame at 0:05.048 shows the hollow star and both
+rings. The control at 0:05.091 shows the standard body. Both show 128 km/h.
+This confirms original XYZ and topology on a moving vehicle with the inherited
+material and attributes. The mottled shading is visible. Keep the original
+comparison directory and screenshots privately. The next experiment targets
+[stationary scenery](external-track-world-star.md) and leaves the car stock.
+
 [The body lift](external-track-body-lift.md) is the Windows regression baseline.
 Keep those files. The new comparison asks whether original topology and positions
 appear through the same part. The stock control is unchanged and both runs use

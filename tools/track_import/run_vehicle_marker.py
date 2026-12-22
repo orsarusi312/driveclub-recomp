@@ -89,7 +89,7 @@ def stock_pack(repo, root, dcmod, inputs, env):
     return source, digest(source)
 
 
-def full_detail(repo, root, inputs, env, dll_dir):
+def full_detail(repo, root, inputs, env, dll_dir, *, scenery=False):
     """Use the actual launcher implementation, with no access to its settings directory."""
     compiler = dll_dir/'clang++.exe'
     require(compiler.is_file(), f'CLANG64 compiler missing: {compiler}')
@@ -99,20 +99,21 @@ def full_detail(repo, root, inputs, env, dll_dir):
              repo/'tools/track_import/vehicle_detail.cpp', repo/'launcher/graphics.cpp',
              repo/'launcher/datx.cpp', '-o', exe]
     with (root/'detail.log').open('xb') as log:
-        for command in (build, [exe, inputs[3], inputs[4], output]):
+        for command in (build, [exe, inputs[3], inputs[4], output] + (['--scenery'] if scenery else [])):
             result = subprocess.run(list(map(str,command)), env=env, cwd=root, stdout=log, stderr=log)
             check_loader(result.returncode, command[0])
             require(result.returncode == 0, f'full-detail preparation failed, see {root/"detail.log"}')
     stamp = (output/'stamp.txt').read_text(encoding='ascii')
-    require(stamp.startswith('graphics-') and ' car 1 opponents 0 scenery 0 reflections 0 ' in stamp
+    require(stamp.startswith('graphics-') and f' car 1 opponents 0 scenery {2 if scenery else 0} reflections 0 ' in stamp
             and (output/'global.rpk').stat().st_size > 0, 'unexpected launcher graphics output')
     return output, digest(output/'global.rpk')
 
 
-def launch(folder, runtime, inputs, save, hashes, pack_hash, dll_dir, graphics, global_hash):
+def launch(folder, runtime, inputs, save, hashes, pack_hash, dll_dir, graphics, global_hash,
+           *, pack_name=PACK, capture=None):
     image, profile, patches, update, base = inputs
     user, mods = folder/'user', folder/'mods'
-    pack = mods/PACK
+    pack = mods/pack_name
     require(digest(pack) == pack_hash, 'unexpected loose pack before launch')
     require(digest(graphics/'global.rpk') == global_hash, 'full-detail pack changed')
     shutil.copytree(save, user)
@@ -125,9 +126,11 @@ def launch(folder, runtime, inputs, save, hashes, pack_hash, dll_dir, graphics, 
     command = [runtime/EXE, image, '--content-profile', profile, '--patches', patches,
                '--app0', update, '--app0-base', base, '--user', user, '--mods', mods,
                '--mods', graphics, '--stub-unresolved', '--timeout', '420']
-    print(f'{folder.name}: keep the car stationary. Press Print Screen in chase view during the race.', flush=True)
+    if capture is None:
+        print(f'{folder.name}: keep the car stationary. Press Print Screen in chase view during the race.', flush=True)
     with (folder/'stdout.log').open('xb') as out, (folder/'stderr.log').open('xb') as err:
-        result = subprocess.run(list(map(str, command)), cwd=runtime, env=env, stdout=out, stderr=err)
+        execute = subprocess.run if capture is None else capture
+        result = execute(list(map(str, command)), cwd=runtime, env=env, stdout=out, stderr=err)
     (folder/'exit-code.txt').write_text(str(result.returncode), encoding='ascii')
     check_loader(result.returncode, EXE)
     require(digest(pack) == pack_hash and tree_hashes(save) == hashes, 'pack or source save changed')
@@ -136,7 +139,7 @@ def launch(folder, runtime, inputs, save, hashes, pack_hash, dll_dir, graphics, 
     require(result.returncode == 0 and 'Benchmark: racing at ' in log and
             'Benchmark: result mode=TimeTrial track=canada_road_circuit_02_n car=fe_458 ' in log
             and 'Benchmark: done, exiting' in log, 'benchmark did not finish the expected race')
-    require('Runtime: replaced by mods folder: /app0/'+PACK in log, 'vehicle override not confirmed')
+    require('Runtime: replaced by mods folder: /app0/'+pack_name in log, 'pack override not confirmed')
     require('Runtime: replaced by mods folder: /app0/global.rpk' in log and ' car_detail=1 ' in log,
             'full-detail graphics override or benchmark setting was not confirmed')
     trace = [line for line in (folder/'stderr.log').read_text(encoding='utf-8', errors='replace').splitlines()
@@ -144,6 +147,9 @@ def launch(folder, runtime, inputs, save, hashes, pack_hash, dll_dir, graphics, 
     (folder/'reads.txt').write_text('\n'.join(trace)+'\n', encoding='utf-8')
     require(not any('MISMATCH' in line for line in trace), 'RPK trace mismatch, inspect reads.txt')
     observed = any('position-prefix=verified' in line for line in trace)
+    if capture is not None:
+        require(' scenery_detail=2 ' in log, 'scenery detail setting unconfirmed')
+        return
     print(f'{folder.name}: expected position prefix observed at file read = {observed}')
     shots = [p for p in (user/'screenshots').glob('DriveClub_*.png')
              if p.relative_to(user) not in hashes and p.stat().st_size > 0]

@@ -1,0 +1,259 @@
+# SPDX-License-Identifier: GPL-2.0-or-later
+import json
+import io
+import os
+from pathlib import Path
+import struct
+import subprocess
+import sys
+import tempfile
+import unittest
+from unittest.mock import MagicMock, patch
+from types import SimpleNamespace
+import zipfile
+import zlib
+
+sys.path.insert(0,str(Path(__file__).resolve().parents[1]))
+import run_world_star as runner
+import world_star as world
+
+
+def route():
+    return [dict(sample=i,epoch=1,us=500000*i,center=(0,50,15*i)) for i in range(21)]
+
+
+class WorldTests(unittest.TestCase):
+    def test_geometry_and_passage(self):
+        aim = list(world.approaches(route()))[0]
+        self.assertEqual(aim['center'],(-8,53.5,75))
+        points,faces = world.star(aim['center'],aim['across'])
+        self.assertEqual((len(points),len(faces)),(20,40))
+        self.assertEqual(set(i for f in faces for i in f),set(range(20)))
+        for i in range(0,40,2):
+            self.assertEqual(faces[i],faces[i+1][::-1])
+            a,b,c = [points[j] for j in faces[i]]
+            self.assertGreater(abs((b[0]-a[0])*(c[1]-a[1])-(b[1]-a[1])*(c[0]-a[0])),.01)
+        self.assertTrue(runner.passage(route(),aim)['passed_planned_coordinate'])
+        self.assertFalse(runner.passage(route()[:5],aim)['passed_planned_coordinate'])
+        self.assertFalse(runner.passage(route()[::-1],aim)['passed_planned_coordinate'])
+        reset = route()
+        reset[5]['epoch'] = 2
+        self.assertFalse(runner.passage(reset,aim)['passed_planned_coordinate'])
+
+    def test_resets_and_bad_observations(self):
+        for change in (dict(epoch=2),dict(us=20000000),dict(center=(0,0,9000))):
+            samples = route()
+            samples[4].update(change)
+            with self.assertRaisesRegex(ValueError,'discontinuous'):
+                list(world.approaches(samples))
+        with self.assertRaisesRegex(ValueError,'travel'):
+            list(world.approaches(route()[:7]))
+        for row in ['unrelated', 'TrackProbe: sample=1 epoch=1 us=25 state=A pose_valid=0 center=0,0,0 heading_rad=0']:
+            self.assertIsNone(runner.pose(row))
+
+    def test_shared_ranges_and_unrelated_peers(self):
+        row = dict(target='a', position_buffer='v',index_buffer='i',vertex_first=30,
+                   vertex_last=60,index_first=120,triangles=40)
+        peer = dict(row,target='b',relocation_buffers=['v'],vertex_first=0,vertex_last=29,
+                    index_first=0,index_count=120)
+        world.exclusive(row,[row,peer],range(30,50),range(40))
+        for change in [dict(vertex_last=30),dict(index_count=123),dict(position_buffer='other')]:
+            with self.assertRaisesRegex(ValueError,'shared'):
+                world.exclusive(row,[dict(peer,**change)],range(30,50),range(40))
+
+    def test_no_world_alignment_no_replacement(self):
+        points,faces = world.star((0,0,0),(1,0))
+        aim = dict(center=(50,20,0),across=(1.,0.),side=1)
+        self.assertIsNone(world.patch(dict(enumerate(points)),faces,aim))
+        # Each proposed row appears in at least one retained triangle.
+        self.assertIsNone(world.patch(dict(enumerate(points)),faces*2,dict(aim,center=(0,0,0))))
+
+    def test_capture_trigger_contact_summary_and_pixels(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            runtime = root/'runtime'
+            runtime.mkdir()
+            child = """
+import os,time,pathlib
+assert os.environ['BB_TRACK_PROBE']=='1' and 'BB_RPK_TRACE_FILE' not in os.environ
+trigger = pathlib.Path(os.environ['BB_FRAME_DUMP_TRIGGER'])
+print('Benchmark: racing at 5.1 s',flush=True)
+for i in range(22):
+    print(f'TrackProbe: sample={i} epoch=1 us={i*500000} state=A vehicle=B pose_valid=1 center=0,50,{i*13} heading_rad=0',flush=True)
+    print(f'TrackProbe: sample={i} wheel=0 position=1,50,{i*13} load_N=3421.0',flush=True)
+    print(f'TrackProbe: sample={i} wheel=0 surface_slot=0 ptr=X weight_valid=1 weight=1 valid=1 kind=7 grip_28=1.1 grip_30=1.2',flush=True)
+    if i >= 18: continue
+    for _ in range(200):
+        if trigger.exists(): break
+        time.sleep(.005)
+    trigger.unlink()
+    (trigger.parent/f'output_{i:03}_2x1.raw').write_bytes(bytes([1,2,3,99,4,5,6,99]))
+"""
+            with (root/'stdout.log').open('wb') as out:
+                proc = runner.capture([sys.executable,'-c',child],cwd=runtime,
+                                      env=dict(os.environ,BB_RPK_TRACE_FILE='stale'),stdout=out,stderr=None)
+            self.assertEqual(proc.returncode,0)
+            self.assertEqual(len(runner.evidence(root)),22)
+            report = json.loads((root/'approach.json').read_text())
+            self.assertEqual(len(report['requests']),18)
+            self.assertEqual(report['weighted_contacts'][0]['kind'],7)
+            self.assertEqual(report['wheels'][0]['load_N'],3421.)
+            png = (root/'frames'/report['requests'][0]['image']).read_bytes()
+            self.assertEqual(zlib.decompress(png.split(b'IDAT')[1][:-16]),bytes(range(7)))
+            raw = root/'output_000_3x1.raw'
+            raw.write_bytes(b'123')
+            with self.assertRaisesRegex(ValueError,'frame size'):
+                runner.png(raw)
+
+
+@unittest.skipUnless(os.environ.get('DCMOD') and os.environ.get('TRACK_FIXTURE'),'requires dcmod fixture')
+class PackTests(unittest.TestCase):
+    def cli(self,*args):
+        return subprocess.check_output([os.environ['DCMOD'],*map(str,args)],text=True)
+
+    def setUp(self):
+        temp = tempfile.TemporaryDirectory()
+        self.addCleanup(temp.cleanup)
+        self.root = Path(temp.name)
+        src = self.root/'src'
+        self.cli('rpk','extract',os.environ['TRACK_FIXTURE'],'-o',src)
+        doc = json.loads((src/'pack.json').read_text())
+        fmt,pos,attr,ib,mesh = doc['resources']
+        fid = '00021bb5417fb6e5'
+        pos['deps']=[fid]
+        doc['resources'].append(dict(fmt,id=fid,order=5,file='xyz.res'))
+        (src/'xyz.res').write_bytes(b'EVOSLITL'+struct.pack('<QI',int(fid,16),1)+
+                                    bytes([2,1,9,0,0,0,2,15,0,0,0]))
+        # Omit the redundant normal in the auxiliary stream.
+        path = src/fmt['file']
+        path.write_bytes(path.read_bytes()[:20]+bytes([2,5,8,0,0,0,5,15,1,0,0]))
+        mesh['names']=['PoleShape']
+        data = bytearray((src/mesh['file']).read_bytes()[:20])
+        draws = bytearray()
+        for lo,hi,start,count in [(0,2,0,3),(3,27,3,123)]:
+            data += struct.pack('<QQQ',*(int(v,16) for v in mesh['deps']))
+            data += struct.pack('<BB4I',2,3,lo,hi,start,count)
+            draws += struct.pack('<5I',3,lo,0,start,count)
+        (src/mesh['file']).write_bytes(data+draws)
+        xyz = [(20,50,0)]*3 + [(7+i%3,52+i%4,134+i%2) for i in range(22)] + [(40,50,10)]*3
+        idx = [0,1,2]+[3+i%22 for i in range(120)]+[25,26,27]
+        for row,stride,payload in [
+                (pos,16,b''.join(struct.pack('<3fI',*p,0x12345678) for p in xyz)),
+                (attr,12,bytes(12*28)), (ib,2,struct.pack('<126H',*idx))]:
+            path = src/row['file']
+            path.write_bytes(path.read_bytes()[:22]+struct.pack('<HI',stride,len(payload)//stride)+payload)
+        (src/'pack.json').write_text(json.dumps(doc))
+        self.stock = self.root/'stock.rpk'
+        self.cli('rpk','build',src,'-o',self.stock)
+        self.rows = json.loads(self.cli('mesh','scan',self.stock))['slots']
+        self.assertEqual(len(self.rows),2)
+        self.assertIsNone(world.eligible(self.rows[1]),self.rows[1]['blockers'])
+
+    def test_real_dcmod_geometry_only_roundtrip(self):
+        row,aim,vertices,faces = world.choose(self.stock,self.rows,route(),self.root/'selection.json')
+        original = self.stock.read_bytes()
+        marker = self.root/'marker.rpk'
+        with self.assertRaisesRegex(ValueError,'missing sharing peers'):
+            world.stage(self.stock,marker,row,aim,vertices,faces,[])
+        expected = world.stage(self.stock,marker,row,aim,vertices,faces,self.rows)
+        self.assertIn('1 packs checked, 0 failed',self.cli('rpk','verify',marker))
+        fresh = json.loads(self.cli('mesh','scan',marker))['slots'][1]
+        self.assertEqual(world.decode(marker,fresh),expected)
+        self.assertEqual(original,self.stock.read_bytes())
+        restored = bytearray(marker.read_bytes())
+        _,vb,ib = row['source_file_spans']
+        self.assertNotEqual(restored,original)
+        for v in vertices:
+            start = vb['offset']+28+16*v
+            restored[start:start+12] = original[start:start+12]
+        for j in faces:
+            start = ib['offset']+28+2*(3+3*j)
+            restored[start:start+6] = original[start:start+6]
+        self.assertEqual(restored,original)
+        with self.assertRaisesRegex(ValueError,'already exists'):
+            world.stage(self.stock,marker,row,aim,vertices,faces,self.rows)
+
+    def test_guard_failures(self):
+        row = self.rows[1]
+        for override in [dict(target='id_1_polyRoadShape742'),dict(skinned=True),
+                         dict(draw_table_found=False),dict(blockers=['unknown']),dict(position_half_float=True)]:
+            self.assertIsNotNone(world.eligible(dict(row,**override)))
+        with self.assertRaisesRegex(ValueError,'draw range'):
+            world.decode(self.stock,dict(row,mesh_record_offsets=[1]))
+        with self.assertRaisesRegex(ValueError,'no exclusive'):
+            world.choose(self.stock,self.rows,[dict(s,center=(100,50,s['center'][2])) for s in route()],
+                         self.root/'selection.json')
+
+    def test_comparison_with_simulated_drives_and_private_evidence(self):
+        vehicle = runner.vehicle
+        work = self.root/'work'
+        experiment = work/'experiment'
+        experiment.mkdir(parents=True)
+        save = work/vehicle.SAVE/'user'
+        save.mkdir(parents=True)
+        (save/'profile.sav').write_bytes(b'original')
+        base = work/'visual-recovery'
+        (base/'worlds').mkdir(parents=True)
+        for name in (world.PACK,'global.rpk','worlds/canada_common.rpk'):
+            (base/name).write_bytes(self.stock.read_bytes())
+        out = self.root/'out'
+        out.mkdir()
+        exe = out/vehicle.EXE
+        exe.write_bytes(b'exe')
+        (out/'dcmod.exe').write_bytes(b'cli')
+        launches = []
+
+        def detail(repo,root,inputs,env,dll_dir,scenery):
+            self.assertTrue(scenery)
+            folder = root/'graphics'
+            folder.mkdir()
+            (folder/'global.rpk').write_bytes(b'graphics')
+            return folder,runner.digest(folder/'global.rpk')
+
+        def drive(command,cwd,env,stdout,stderr):
+            folder = cwd.parent
+            launches.append(folder.name)
+            self.assertEqual(env['BB_DMEM_MB'],'8056')
+            self.assertEqual((folder/'user/profile.sav').read_bytes(),b'original')
+            (folder/'user/profile.sav').write_bytes(b'changed clone')
+            for name in (world.PACK,'global.rpk'):
+                stdout.write(f'Runtime: replaced by mods folder: /app0/{name}\n'.encode())
+            stdout.write(b'Benchmark: racing at 4 s\n')
+            (folder/'frames').mkdir()
+            requests = []
+            for i in range(18):
+                stdout.write(f'TrackProbe: sample={i} epoch=1 us={500000*i} state=X vehicle=Y pose_valid=1 center=0,50,{15*i} heading_rad=0\n'.encode())
+                (folder/'frames'/f'output_{i:03}_1x1.raw').write_bytes(bytes(4))
+                requests.append(dict(sample=i))
+            world.write_json(folder/'requests.json',requests)
+            stdout.write(b'Benchmark: result mode=TimeTrial track=canada_road_circuit_02_n car=fe_458 tod=12\n'
+                         b'Benchmark: ran car_detail=1 scenery_detail=2 dynres=1\nBenchmark: done, exiting\n')
+            return SimpleNamespace(returncode=0)
+
+        def cli(tool,env,*args):
+            return self.cli(*args)
+
+        real_popen = subprocess.Popen
+        archive = MagicMock()
+        def popen(args,*rest,**kwargs):
+            if args[1:3] == ['archive','cat']:
+                return archive
+            if args == ['git','rev-parse','HEAD']:
+                args = [sys.executable,'-c','print("synthetic")']
+            return real_popen(args,*rest,**kwargs)
+
+        with patch.object(vehicle,'CLANG64',out), patch.object(vehicle,'EXE_HASH',runner.digest(exe)), \
+             patch.object(vehicle,'read_inputs',return_value=[base]*5), patch.object(vehicle,'full_detail',detail), \
+             patch.object(runner,'capture',drive), patch.object(runner,'SLOT_COUNT',2), \
+             patch.object(runner,'dc',cli), \
+             patch.object(subprocess,'Popen',popen):
+            archive.__enter__.return_value = SimpleNamespace(stdout=io.BytesIO(self.stock.read_bytes()),returncode=0)
+            runner.compare(self.root,experiment)
+        self.assertEqual(launches,['control','marker'])
+        self.assertEqual((save/'profile.sav').read_bytes(),b'original')
+        runner.bundle(experiment)
+        with zipfile.ZipFile(experiment/'evidence.zip') as z:
+            self.assertEqual(sum(n.endswith('.png') for n in z.namelist()),8)
+            self.assertTrue(all(n.endswith(('.txt','.json','.png')) for n in z.namelist()))
+            self.assertTrue(json.loads(z.read('passage.json'))['passed_planned_coordinate'])
+            self.assertFalse(json.loads(z.read('preparation.json'))['visual_confirmation'])
