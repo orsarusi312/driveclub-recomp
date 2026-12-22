@@ -8,7 +8,95 @@ scenery draw at the start line. The [track notes](tracks.md) distinguish the
 main world from the patch, country-common and level-data packs. This experiment
 edits one small part of one draw in a private copy of the main world only.
 
-## Run once on the existing Windows installation
+## Replay the successful player control first
+
+The original `world-star-jc13fmch` control at `a3093ea` is complete. Use
+[replay_world_star.py](../../tools/track_import/replay_world_star.py) from this
+revision. No rebuild, WinDbg or new control drive is required. The replay
+defaults to offline planning and verification.
+
+```powershell
+python .\tools\track_import\replay_world_star.py --data-root 'H:\DC-Track-Test' --control 'H:\DC-Track-Test\work\world-star-jc13fmch\evidence.zip'
+```
+
+For a single combined operation, append
+`--launch-marker 'H:\ws-c68eb0ceaa\out\DriveClubGame.diagnostics.exe'` to that
+command. This authorizes one marker run after offline verification. Each
+invocation creates a fresh `work/world-replay-*` directory. The runner pins
+the original ZIP SHA256 before reading its JSON, checks the pack, both format
+providers and dcmod against its recorded hashes, and verifies the stock RPK.
+The full dependency-aware scan supplies triangle and sharing information
+absent from the ZIP. The optional drive also checks the original executable,
+graphics stamp and graphics pack, and uses a private save clone. No pack
+is installed. The vehicle stays stock.
+
+### What the archived control shows
+
+All 64 centres agree with the means of the 256 wheel positions. There were
+1,668 local player callbacks during racing and zero FFB callbacks. The
+recorded chord lengths total 1,342.99 m. Samples 5–10 supplied only six
+longitudinal trials in the old window, from 78.94 to 222.80 m. The 38
+shortlisted draws had 261 box/aim intersections. Thirteen draws hit the
+eight-aim cap, dropping 51 intersections. The original counters show no
+cross-slot sharing rejection. The original planner reached no geometric
+plan to send to that check. Replaying the pack records the actual limiting
+condition per old trial under `tested[].previous` in `selection.json`.
+
+The 38 boxes are all at least 92 m along their largest dimension. Twenty-one
+names contain LOD, three refer to wires, and three to DEM chunks. The
+screenshots at requests 3 and 9 show a white fence, poles and overhead
+wires, a concrete barrier and small signs. They do not link those objects
+to particular draw IDs. dcmod measures every XYZ row between the first
+and last vertices. A box can include unused rows or empty space between
+props. Replay reports bounds of referenced vertices, direct resource
+consumers and examples of named landmarks including excluded draws.
+An owner is a pack dependency. Scene matrices, active instance transforms,
+patch layers, streaming and culling remain unresolved. No inferred inverse
+transform or global scale adjustment is applied.
+
+### Selection and visual evidence
+
+[world_replay.py](../../tools/track_import/world_replay.py) subdivides
+moving segments into chords of at most 4 m, retaining 65 m of run-in and
+45 m of follow-through. This gives 341 stations and 682 shoulder trials.
+Interpolated coordinates only guide placement. The test for passing the
+coordinate uses measured samples. Replays with a skipped sample, epoch
+change, timing discontinuity or jump beyond 55 m stop. A grid of indexed
+vertices bounds each neighbourhood search. Terrain and DEM chunks are
+excluded from edits. A passing location still needs the original shoulder,
+distance, vertical relief, format and exclusivity checks.
+
+The smaller marker uses exactly eight original XYZ rows. All triangles
+using each chosen row must fit inside the patch. The planner greedily
+minimizes added incident faces among the nearest 64 free rows. This can
+miss viable subsets. It uses two stacked solid diamonds (8 triangles) or
+a hollow diamond (16), both double sided. A whole draw can be used when
+all its triangles fit one layout. Maximum edit budget is 96 XYZ bytes plus
+96 index bytes. Original counts, allocation IDs, scene data, UVs, normals
+and collision remain unchanged. The existing expected-file hash, RPK
+verification, rescan, peer exclusion and exact geometry readback still apply.
+
+If verified, drive Forward from the start in chase view until automatic exit.
+The runner prints the shape and distance. It reserves frame requests for
+the planned neighbourhood, including locations beyond the old 290 m window.
+Only the first 283 m have control frame requests. A later marker may have
+no corresponding control image. Review successive views against fixed
+landmarks before making a visibility claim. Send the new `evidence.zip`
+even on a failed selection. It includes `replay.json`, the selection audit
+and any available preparation, passage, telemetry and frame evidence.
+
+### Wheel contacts
+
+All 256 positive-weight records have weight 1. Kind 0 occurs 250 times,
+including six zero-load wheels. At sample 17 (410.49 m) wheels 0 and 2
+report kind 4. At sample 50 (1,029.24 m) wheels 0 and 2 report kind 2
+and wheels 1 and 3 report kind 4. Raw field +0x28 is 1 throughout.
+Field +0x30 is 0, 0.65 and 2.15 for kinds 0, 2 and 4 respectively.
+These are useful coordinates for locating a surface boundary. Weight alone
+does not establish a load-bearing contact, material semantics or the native
+collision owner.
+
+## Historical two-drive procedure for a new control
 
 Close the game. Reserve space for a clean build plus at least 5 GiB on H for
 captures and private game files, more for 4K or frame generation. Use a separate

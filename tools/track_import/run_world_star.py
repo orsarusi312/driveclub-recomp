@@ -65,7 +65,7 @@ def png(raw):
     return i,dest.name
 
 
-def capture(command, *, cwd, env, stdout, stderr):
+def capture(command, *, cwd, env, stdout, stderr, aim=None):
     """At most 18 requests for presented game frames, driven by fresh physics samples."""
     folder = cwd.parent
     frames = folder/'frames'
@@ -74,8 +74,7 @@ def capture(command, *, cwd, env, stdout, stderr):
     env.pop('BB_RPK_TRACE_FILE',None)
     env.update(BB_TRACK_PROBE='1', BB_TRACK_PROBE_SOURCE='player',
                BB_FRAME_DUMP_TRIGGER=str(trigger), BB_DUMP_DIR=str(frames))
-    print(f'{folder.name}: drive straight from the start, staying on the road. '
-          'The first 290 metres are sampled automatically.',flush=True)
+    print(f'{folder.name}: follow the road from the start. Frames are captured automatically.',flush=True)
     racing = False
     previous = None
     distance, last = 0., -12.
@@ -94,7 +93,10 @@ def capture(command, *, cwd, env, stdout, stderr):
             if previous:
                 distance += math.dist(previous,sample['center'])
             previous = sample['center']
-            if distance <= 290 and distance-last >= 12 and not trigger.exists():
+            # The replay can select a landmark well beyond the original frame window.
+            in_range = (distance <= 290 if aim is None else
+                        abs(distance-aim['distance_m']) <= 150 and math.dist(previous,aim['center']) <= 120)
+            if in_range and distance-last >= (10 if aim else 12) and not trigger.exists():
                 trigger.touch(exist_ok=False)
                 requested.append(dict(sample=sample['sample'],distance_m=distance))
                 last = distance
@@ -211,7 +213,7 @@ def bundle(root):
     prep = root/'preparation.json'
     aim = json.loads(prep.read_text())['aim'] if prep.exists() else None
     with zipfile.ZipFile(target,'x',compression=zipfile.ZIP_DEFLATED) as archive:
-        for name in ('run.json','preparation.json','selection.json','passage.json','failure.json','graphics/stamp.txt'):
+        for name in ('run.json','replay.json','preparation.json','selection.json','passage.json','failure.json','graphics/stamp.txt'):
             if (root/name).is_file():
                 archive.write(root/name,name)
         for label in ('control','marker'):
@@ -265,6 +267,45 @@ def verify_runtime(exe, expected):
                                         b'BB_FRAME_DUMP_TRIGGER')), 'rebuild player-probe diagnostics first')
 
 
+def pack_tools(cmd, dependencies):
+    def scan(path,*filters):
+        args = [a for p in dependencies for a in ('--dependency',p)]
+        return json.loads(cmd('mesh','scan',path,*args,*filters))
+    def verify(path):
+        result = cmd('rpk','verify',path)
+        require('1 packs checked, 0 failed; resources whose payload names another identifier: 0'
+                in result.splitlines(), f'RPK verification failed: {result}')
+    return scan,verify
+
+
+def prepare(root,control,marker,baseline,files,base,scan,verify,choose):
+    print('Checking the measured approach against native draw ranges...',flush=True)
+    report = scan(control)
+    rows = report['slots']
+    require(report['reported_slots']==report['scanned_slots']==len(rows)==SLOT_COUNT and
+            len(set(r['target'] for r in rows))==len(rows), 'expected the full Forward world layout')
+    row,aim,vertices,changed = choose(control,rows,baseline,root/'selection.json')
+    before = passage(baseline,aim)
+    require(before['passed_planned_coordinate'], 'no measured control pass')
+    expected = world.stage(control,marker,row,aim,vertices,changed,rows)
+    verify(marker)
+    after, = scan(marker,'--target',row['target'])['slots']
+    for k in ('target','source_file_spans','mesh_record_offsets','draw_record_offsets','index_first',
+              'index_count','vertex_first','vertex_last','position_stride','position_half_float',
+              'shared_buffer_slots','shared_index_buffer_slots','blockers','relocation_buffers'):
+        require(row[k] == after[k], f'unexpected change in {k}')
+    require(world.decode(marker,after)==expected,'native geometry readback mismatch')
+    marker_hash = digest(marker)
+    require(marker_hash != files[PACK] == digest(control) and all(digest(base/p)==h for p,h in files.items()),
+            'control, source or dependency hash check failed')
+    write_json(root/'preparation.json',dict(target=row['target'],aim=aim,control_pass=before,
+               position=row['position_buffer'],index=row['index_buffer'],old_bounds=row['vertex_bounds'],
+               new_bounds=after['vertex_bounds'],consumers=row['local_resource_consumers'],
+               vertex_rows=vertices,slot_triangles=changed,marker_sha256=marker_hash,readback_verified=True,
+               visual_confirmation=False,collision_changed=False))
+    return row,aim,marker_hash
+
+
 def compare(repo, root, data_root, exe_hash):
     work = data_root/'work'
     pair, save = work/vehicle.PAIR, work/vehicle.SAVE/'user'
@@ -282,13 +323,7 @@ def compare(repo, root, data_root, exe_hash):
     files = input_hashes(base,[source,*dependencies])
     def cmd(*args):
         return dc(tool,env,*args)
-    def scan(path,*filters):
-        args = [a for p in dependencies for a in ('--dependency',p)]
-        return json.loads(cmd('mesh','scan',path,*args,*filters))
-    def verify(path):
-        result = cmd('rpk','verify',path)
-        require('1 packs checked, 0 failed; resources whose payload names another identifier: 0'
-                in result.splitlines(), f'RPK verification failed: {result}')
+    scan,verify = pack_tools(cmd,dependencies)
     # Compare the cached world directly with the verified game archive.
     with (root/'archive.log').open('xb') as err:
         archive = hashlib.sha256()
@@ -321,30 +356,7 @@ def compare(repo, root, data_root, exe_hash):
         return evidence(folder)
 
     baseline = drive('control', files[PACK])
-    print('Checking the measured approach against native draw ranges...',flush=True)
-    report = scan(control)
-    rows = report['slots']
-    require(report['reported_slots']==report['scanned_slots']==len(rows)==SLOT_COUNT and
-            len(set(r['target'] for r in rows))==len(rows), 'expected the full Forward world layout')
-    row,aim,vertices,changed = world.choose(control,rows,baseline,root/'selection.json')
-    before = passage(baseline,aim)
-    require(before['passed_planned_coordinate'], 'no measured control pass')
-    expected = world.stage(control,marker,row,aim,vertices,changed,rows)
-    verify(marker)
-    after, = scan(marker,'--target',row['target'])['slots']
-    for k in ('target','source_file_spans','mesh_record_offsets','draw_record_offsets','index_first',
-              'index_count','vertex_first','vertex_last','position_stride','position_half_float',
-              'shared_buffer_slots','shared_index_buffer_slots','blockers','relocation_buffers'):
-        require(row[k] == after[k], f'unexpected change in {k}')
-    require(world.decode(marker,after)==expected,'native geometry readback mismatch')
-    marker_hash = digest(marker)
-    require(marker_hash != files[PACK] == digest(control) and all(digest(base/p)==h for p,h in files.items()),
-            'control, source or dependency hash check failed')
-    write_json(root/'preparation.json',dict(target=row['target'],aim=aim,control_pass=before,
-               position=row['position_buffer'],index=row['index_buffer'],old_bounds=row['vertex_bounds'],
-               new_bounds=after['vertex_bounds'],consumers=row['local_resource_consumers'],
-               vertex_rows=vertices,slot_triangles=changed,marker_sha256=marker_hash,readback_verified=True,
-               visual_confirmation=False,collision_changed=False))
+    row,aim,marker_hash = prepare(root,control,marker,baseline,files,base,scan,verify,world.choose)
     print(f"Prepared {row['target']} near {aim['distance_m']:.0f} m. Look for a large hollow star.",flush=True)
     second = drive('marker',marker_hash)
     result = passage(second,aim)

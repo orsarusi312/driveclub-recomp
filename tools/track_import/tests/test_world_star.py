@@ -16,6 +16,8 @@ import zlib
 sys.path.insert(0,str(Path(__file__).resolve().parents[1]))
 import run_world_star as runner
 import world_star as world
+import world_replay as replay
+import replay_world_star as offline
 
 PLAYER = runner.PLAYER_SOURCE+'\n'+runner.PLAYER_INSTALLED+'\n'
 EXE = b'TrackProbePath: source=%s\0BB_TRACK_PROBE_SOURCE\0BB_FRAME_DUMP_TRIGGER'
@@ -26,6 +28,78 @@ def route():
 
 
 class WorldTests(unittest.TestCase):
+    def test_replay_follows_recording_without_extrapolating(self):
+        drive = [dict(sample=i,epoch=1,us=i*510000,center=[0,50,26*i]) for i in range(50)]
+        trial = list(replay.aims(drive))
+        self.assertTrue(any(a['distance_m']>1100 and a['fraction'] for a in trial))
+        for aim in trial:
+            self.assertEqual(aim['center'][0],8*aim['side'])
+            self.assertAlmostEqual(aim['center'][2],aim['distance_m'])
+            self.assertLessEqual(aim['distance_m'],26*49-45)
+        for bad in (dict(epoch=2),dict(center=[0,50,3000]),dict(sample=15),dict(us=1)):
+            broken = drive.copy()
+            broken[40] = dict(broken[40],**bad)
+            with self.assertRaisesRegex(ValueError,'discontinuous'):
+                list(replay.aims(broken))
+
+    def test_marker_winding_and_shared_rows(self):
+        for name in ('hollow','diamonds'):
+            nv,nt,geometry = world.SHAPES[name]
+            xyz,faces = geometry((0,0,0),(1,0))
+            self.assertEqual((len(set(xyz)),len(faces)),(nv,nt))
+            for i in range(0,nt,2):
+                self.assertEqual(faces[i],faces[i+1][::-1])
+                a,b,c = (xyz[j] for j in faces[i])
+                self.assertGreater(abs((b[0]-a[0])*(c[1]-a[1])-(b[1]-a[1])*(c[0]-a[0])),.01)
+            row = dict(target='a',position_buffer='v',index_buffer='i',vertex_first=0,vertex_last=12,
+                       triangles=nt,index_first=0)
+            for start,first in ((7,100),(8,3*nt-1)):
+                peer = dict(row,target='b',vertex_first=start,index_first=first,index_count=3)
+                with self.assertRaisesRegex(ValueError,'shared'):
+                    world.exclusive(row,[peer],range(nv),range(nt),name)
+
+    def test_identify_old_patch_rejections(self):
+        aim = dict(center=(8,5,0),across=(1,0),side=1,distance_m=90)
+        points = {i:(8.,5.,0.) for i in range(21)}
+        faces = [(i%21,(i+1)%21,(i+2)%21) for i in range(40)]
+        log = {}
+        self.assertIsNone(world.patch(points,faces[:8],aim,log))
+        self.assertIn('40',log['reason'])
+        self.assertIsNone(world.patch(points,faces,aim,log))
+        self.assertIn('height',log['reason'])
+        points.update({i:(8.,6.,0.) for i in range(0,21,2)})
+        self.assertIsNone(world.patch(points,faces+faces,aim,log))
+        self.assertIn('free rows',log['reason'])
+
+    def test_untrusted_zip_rejected_before_using_paths(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            p = Path(tmp)/'evidence.zip'
+            p.write_bytes(b'wrong experiment')
+            with self.assertRaisesRegex(ValueError,'original'):
+                offline.recorded(p)
+
+    def test_marker_capture_reserves_budget_for_late_target(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            runtime = root/'runtime'
+            runtime.mkdir()
+            def poses():
+                for i in range(141):
+                    trigger = root/'frames/next'
+                    if trigger.exists():
+                        trigger.unlink()
+                    yield (f'TrackProbe: sample={i} epoch=1 us={i*500000} state=A vehicle=B '
+                           f'pose_valid=1 center=0,50,{10*i} heading_rad=0\n').encode()
+            with patch.object(subprocess,'Popen') as child:
+                from itertools import chain
+                child.return_value.__enter__.return_value.stdout = chain([b'Benchmark: racing at 2 s\n'],poses())
+                runner.capture([],cwd=runtime,env={},stdout=io.BytesIO(),stderr=None,
+                               aim=dict(center=(8,53,1100),distance_m=1100))
+            requests = json.loads((root/'requests.json').read_text())
+            self.assertTrue(4<=len(requests)<=18)
+            self.assertGreater(requests[0]['distance_m'],950)
+            self.assertGreater(requests[-1]['distance_m'],1120)
+
     def test_windows_input_keys(self):
         base = PureWindowsPath(r'H:\DC-Track-Test\work\visual-recovery')
         paths = [world.PACK,'global.rpk','worlds/canada_common.rpk']
@@ -232,6 +306,71 @@ class PackTests(unittest.TestCase):
         self.assertEqual(restored,original)
         with self.assertRaisesRegex(ValueError,'already exists'):
             world.stage(self.stock,marker,row,aim,vertices,faces,self.rows)
+
+    def test_offline_replay_small_whole_draw_then_marker_only(self):
+        # A separate, compact draw sharing storage with the first triangle.
+        src = self.root/'src'
+        fmt,pos,attr,ib,mesh,_ = json.loads((src/'pack.json').read_text())['resources']
+        path = src/mesh['file']
+        data = path.read_bytes().replace(struct.pack('<BB4I',2,3,3,27,3,123),
+                                         struct.pack('<BB4I',2,3,3,10,3,24))
+        path.write_bytes(data.replace(struct.pack('<5I',3,3,0,3,123),struct.pack('<5I',3,3,0,3,24)))
+        path = src/ib['file']
+        path.write_bytes(path.read_bytes()[:34]+struct.pack('<24H',*[3+i%8 for i in range(24)])+
+                         path.read_bytes()[82:])
+        work = self.root/'work'
+        base = work/'visual-recovery'
+        (base/'worlds').mkdir(parents=True)
+        self.cli('rpk','build',src,'-o',base/world.PACK)
+        for name in ('global.rpk','worlds/canada_common.rpk'):
+            (base/name).write_bytes(b'provider')
+        files = runner.input_hashes(base,[base/k for k in (world.PACK,'global.rpk','worlds/canada_common.rpk')])
+        tool = self.root/'out/dcmod.exe'
+        tool.parent.mkdir()
+        tool.write_bytes(b'cli')
+        (self.root/'graphics').mkdir()
+        (self.root/'graphics/stamp.txt').write_bytes(b'full')
+        (self.root/'graphics/global.rpk').write_bytes(b'full')
+        exe = self.root/'player.exe'
+        exe.write_bytes(EXE)
+        run = dict(inputs=files,commit='control',graphics=runner.digest(self.root/'graphics/global.rpk'),
+                   tool=runner.digest(tool),race=runner.vehicle.RACE,track_probe_source='player',exe=runner.digest(exe))
+        drive = route()
+        data = dict(samples=drive,requests=[dict(distance_m=270)],weighted_contacts=[],
+                    wheels=[dict(sample=s['sample'],position=s['center'],wheel=i) for s in drive for i in range(4)])
+        archive = self.root/'evidence.zip'
+        with zipfile.ZipFile(archive,'x') as z:
+            z.writestr('run.json',json.dumps(run))
+            z.writestr('control/approach.json',json.dumps(data))
+            z.writestr('selection.json','{"tested":[]}')
+            z.writestr('graphics/stamp.txt','full')
+        def cli(_,env,*args):
+            # The synthetic pack has embedded descriptors.
+            args = list(args)
+            if '--dependency' in args:
+                del args[3:7]
+            return self.cli(*args)
+        with patch.object(offline,'CONTROL_SHA',runner.digest(archive)), patch.object(offline,'dc',cli), \
+             patch.object(runner,'SLOT_COUNT',2),patch.object(runner.vehicle,'CLANG64',tool.parent), \
+             patch.object(runner.vehicle,'launch') as launch,patch.object(runner.vehicle,'read_inputs'), \
+             patch.object(runner.vehicle,'tree_hashes'),patch.object(runner,'evidence',return_value=drive):
+            root = work/'offline'
+            root.mkdir()
+            offline.replay(root,self.root,archive)
+            launch.assert_not_called()
+            plan = json.loads((root/'preparation.json').read_text())
+            self.assertEqual(plan['aim']['shape'],'diamonds')
+            self.assertTrue(plan['aim']['whole_draw'] and plan['readback_verified'])
+            self.assertEqual(runner.digest(base/world.PACK),files[world.PACK])
+            marker = work/'marker-only'
+            marker.mkdir()
+            offline.replay(marker,self.root,archive,exe)
+            self.assertEqual(launch.call_count,1)
+            self.assertEqual(launch.call_args.args[0],marker/'marker')
+            (base/'global.rpk').write_bytes(b'drift')
+            with self.assertRaisesRegex(ValueError,'hash mismatch'):
+                offline.replay(root,self.root,archive,exe)
+            self.assertEqual(launch.call_count,1)
 
     def test_guard_failures(self):
         row = self.rows[1]

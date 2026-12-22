@@ -43,13 +43,42 @@ def star(center, across):
     return vertices, faces
 
 
-def eligible(row):
+def diamonds(center, across):
+    """Two separated solid diamonds, 8 XYZ rows and 8 two-sided triangle slots."""
+    vertices, faces = [], []
+    for height in (-1.25,1.25):
+        base = len(vertices)
+        for dx,dy in ((0,1.05),(1.25,0),(0,-1.05),(-1.25,0)):
+            vertices.append((center[0]+dx*across[0],center[1]+height+dy,center[2]+dx*across[1]))
+        for t in ((base,base+1,base+2),(base,base+2,base+3)):
+            faces.extend([t,t[::-1]])
+    return vertices,faces
+
+
+def hollow(center, across):
+    """A ring with a diamond silhouette for draws with shared triangle corners."""
+    vertices,faces = [],[]
+    for i,(x,y) in enumerate(((0,1),(1,0),(0,-1),(-1,0))):
+        for radius in (2.35,1.12):
+            vertices.append((center[0]+x*radius*across[0],center[1]+y*radius,
+                             center[2]+x*radius*across[1]))
+        a,b = i*2,(i*2+2)%8
+        for t in ((a,b,b+1),(a,b+1,a+1)):
+            faces.extend([t,t[::-1]])
+    return vertices,faces
+
+
+SHAPES = {'star':(20,40,star), 'diamonds':(8,8,diamonds), 'hollow':(8,16,hollow)}
+
+
+def eligible(row, shape='star'):
     if EXCLUDE.search(row['target'].split('_',2)[-1]) or row['road_name_hint']:
         return 'excluded purpose'
     if (row['skinned'] or not row['draw_table_found'] or not row['mesh_record_offsets']
             or set(row['blockers'])-ALLOWED):
         return 'unresolved binding or draw'
-    if not (20 <= row['vertices'] <= 65536 and 40 <= row['triangles'] <= 131072):
+    nv,nt,_ = SHAPES[shape]
+    if not (nv <= row['vertices'] <= 65536 and nt <= row['triangles'] <= 131072):
         return 'draw size'
     streams = [s for s in row['vertex_streams'] if s['id'] == row['position_buffer']]
     if len(streams) != 1 or row['position_half_float']:
@@ -117,7 +146,7 @@ def approaches(samples):
                        center=(x+side*8*across[0],y+3.5,z+side*8*across[1]))
 
 
-def patch(points, faces, aim):
+def patch(points, faces, aim, audit=None):
     """Free exactly 20 rows without moving any vertex of a retained triangle."""
     center = aim['center']
     dist = {i:math.dist(p,center) for i,p in points.items()}
@@ -128,18 +157,26 @@ def patch(points, faces, aim):
     usable = {i for i,(x,y,z) in points.items() if dist[i] <= 9 and
               4 <= 8+side*((x-center[0])*ax+(z-center[2])*az) <= 16}
     near = [j for j,f in enumerate(faces) if all(i in usable for i in f)]
+    if audit is not None:
+        audit.update(near_vertices=len(usable),near_triangles=len(near),nearest_xyz_m=min(dist.values()),
+                     reason='fewer than 40 shoulder triangles')
     if len(near) < 40:
         return None
     nearest = heapq.nsmallest(40,near,key=lambda j:max(dist[i] for i in faces[j]))
     selected = {i for j in nearest for i in faces[j]}
-    if (min(dist[i] for i in selected) > 4.5 or
-            max(points[i][1] for i in selected)-min(points[i][1] for i in selected) < .65):
+    gap = min(dist[i] for i in selected)
+    height = max(points[i][1] for i in selected)-min(points[i][1] for i in selected)
+    if audit is not None:
+        audit.update(gap_m=gap,height_m=height,reason='too far' if gap>4.5 else 'insufficient height')
+    if gap > 4.5 or height < .65:
         return None
     free = selected.copy()
     group = set(nearest)
     for j,f in enumerate(faces):
         if j not in group:
             free.difference_update(f)
+    if audit is not None:
+        audit.update(free_rows=len(free),reason='fewer than 20 free rows' if len(free)<20 else 'plan')
     if len(free) < 20:
         return None
     rows = sorted(sorted(free, key=lambda i:(dist[i],i))[:20])
@@ -148,8 +185,9 @@ def patch(points, faces, aim):
     return score, rows, sorted(nearest)
 
 
-def exclusive(row, peers, vertices, faces):
-    require(len(set(vertices)) == len(vertices) == 20 and len(set(faces)) == len(faces) == 40
+def exclusive(row, peers, vertices, faces, shape='star'):
+    nv,nt,_ = SHAPES[shape]
+    require(len(set(vertices)) == len(vertices) == nv and len(set(faces)) == len(faces) == nt
             and all(row['vertex_first'] <= v <= row['vertex_last'] for v in vertices)
             and all(0 <= f < row['triangles'] for f in faces), 'invalid patch ranges')
     vb, ib = row['position_buffer'], row['index_buffer']
@@ -216,14 +254,15 @@ def choose(pack, rows, samples, report):
 
 
 def stage(stock, marker, row, aim, vertices, changed, peers):
-    require(eligible(row) is None,'unsupported scenery draw')
+    shape = aim.get('shape','star')
+    require(shape in SHAPES and eligible(row,shape) is None,'unsupported scenery draw')
     required = set(row['shared_buffer_slots']) | set(row['shared_index_buffer_slots'])
     require(required <= {p['target'] for p in peers},'missing sharing peers')
-    exclusive(row,peers,vertices,changed)
+    exclusive(row,peers,vertices,changed,shape)
     points, faces = decode(stock,row)
     require(not any(set(f).intersection(vertices) for j,f in enumerate(faces) if j not in changed),
             'a retained triangle uses a moved vertex')
-    authored, triangles = star(aim['center'],aim['across'])
+    authored, triangles = SHAPES[shape][2](aim['center'],aim['across'])
     _,vb,ib = row['source_file_spans']
     edits = []
     for i,p in zip(vertices,authored):
