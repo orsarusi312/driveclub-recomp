@@ -271,6 +271,11 @@ def stage(stock, marker, row, aim, vertices, changed, peers):
     for j,tri in zip(changed,triangles):
         faces[j] = tuple(vertices[k] for k in tri)
         edits.append((ib['offset']+28+2*row['index_first']+6*j,TRI.pack(*faces[j])))
+    write_edits(stock,marker,edits)
+    return points,faces
+
+
+def write_edits(stock, marker, edits):
     require(not marker.exists(), 'marker already exists')
     marker.parent.mkdir(parents=True,exist_ok=True)
     with stock.open('rb') as src, marker.open('xb') as dst:
@@ -280,4 +285,3 @@ def stage(stock, marker, row, aim, vertices, changed, peers):
             stream.seek(at)
             stream.write(data)
     check_bytes(stock,marker,edits)
-    return points,faces

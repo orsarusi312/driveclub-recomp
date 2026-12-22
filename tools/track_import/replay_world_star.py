@@ -14,6 +14,7 @@ import zipfile
 import run_world_star as runner
 import run_vehicle_marker as vehicle
 import world_replay
+import world_wire
 from prepare_resource_trace import digest
 from track_import import require
 from vehicle_body_lift import dc
@@ -32,7 +33,7 @@ def recorded(path):
     return run,approach,previous
 
 
-def replay(root, data_root, evidence, marker_exe=None):
+def replay(root, data_root, evidence, marker_exe=None, *, wire=False):
     run,approach,previous = recorded(evidence)
     samples = approach['samples']
     contacts = world_replay.contact_summary(approach)
@@ -46,22 +47,30 @@ def replay(root, data_root, evidence, marker_exe=None):
     tool = data_root/'out/dcmod.exe'
     require(files==run['inputs'] and digest(tool)==run['tool'],'control pack, provider or dcmod hash mismatch')
     env = vehicle.child_env(vehicle.CLANG64)
-    scan,verify = runner.pack_tools(partial(dc,tool,env),deps)
+    cmd = partial(dc,tool,env)
+    scan,verify = runner.pack_tools(cmd,deps)
     verify(source)
     repo = Path(__file__).resolve().parents[2]
     commit = subprocess.check_output(['git','rev-parse','HEAD'],cwd=repo,text=True).strip()
     write_json(root/'run.json',dict(run,commit=commit,control_reused=True,marker_requested=bool(marker_exe)))
     marker = root/'marker/mods'/PACK
-    choose = partial(world_replay.choose,previous=previous,passage=runner.passage)
-    row,aim,expected = runner.prepare(root,source,marker,samples,files,base,scan,verify,choose)
-    shape = {'hollow':'one large hollow diamond','diamonds':'two stacked solid diamonds'}[aim['shape']]
+    if wire or marker_exe:
+        inputs = vehicle.read_inputs(data_root/'work'/vehicle.PAIR/'launch.cmd')
+    if wire:
+        choose = partial(world_wire.choose,cmd=cmd,inputs=inputs)
+        row,aim,expected = runner.prepare(root,source,marker,samples,files,base,scan,verify,choose,
+                                          stage=world_wire.stage)
+        shape = 'a broad W overhead at the crest'
+    else:
+        choose = partial(world_replay.choose,previous=previous,passage=runner.passage)
+        row,aim,expected = runner.prepare(root,source,marker,samples,files,base,scan,verify,choose)
+        shape = {'hollow':'one large hollow diamond','diamonds':'two stacked solid diamonds'}[aim['shape']]
     print(f"Verified {row['target']} at {aim['distance_m']:.0f} m. Look for {shape}.",flush=True)
     if not marker_exe:
         print('Offline verification complete. No game launched.')
         return
     require(shutil.disk_usage(root).free>5*1024**3,'need 5 GiB free for isolated run')
     runner.verify_runtime(marker_exe,run['exe'])
-    inputs = vehicle.read_inputs(data_root/'work'/vehicle.PAIR/'launch.cmd')
     save = data_root/'work'/vehicle.SAVE/'user'
     # Carry across only the two settings files, never another mod or a live save.
     graphics = root/'graphics'
@@ -77,9 +86,14 @@ def replay(root, data_root, evidence, marker_exe=None):
     shutil.copyfile(marker_exe,local/vehicle.EXE)
     require(digest(local/vehicle.EXE)==run['exe'],'runtime copy mismatch')
     print('Launching ONLY the marker. Follow Forward until automatic exit.',flush=True)
+    capture = partial(runner.capture,aim=aim,signature=aim.get('signature'))
     vehicle.launch(folder,local,inputs,save,vehicle.tree_hashes(save),expected,vehicle.CLANG64,
-                   graphics,run['graphics'],pack_name=PACK,capture=partial(runner.capture,aim=aim))
-    result = runner.passage(runner.evidence(folder),aim)
+                   graphics,run['graphics'],pack_name=PACK,capture=capture)
+    samples = runner.evidence(folder)
+    result = runner.passage(samples,aim)
+    if wire:
+        result.update(world_wire.measure(samples))
+        print(f"Measured wire crossing: {result['crossing_confirmed']}",flush=True)
     write_json(root/'passage.json',result)
     print(f"Passed planned coordinate: {result['passed_planned_coordinate']}. Review the images.")
 
@@ -87,6 +101,7 @@ def replay(root, data_root, evidence, marker_exe=None):
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument('--data-root',type=Path,required=True)
+    parser.add_argument('--wire',action='store_true',help='bend only the existing wire 628 XYZ rows')
     parser.add_argument('--control',type=Path,required=True,help='original evidence.zip')
     parser.add_argument('--launch-marker',type=Path,metavar='EXE',help='opt in to one verified marker drive')
     opts = parser.parse_args()
@@ -94,12 +109,15 @@ def main():
     root = Path(tempfile.mkdtemp(prefix='world-replay-',dir=data/'work'))
     print(f'Experiment directory: {root}',flush=True)
     try:
-        replay(root,data,opts.control.resolve(),opts.launch_marker)
+        replay(root,data,opts.control.resolve(),opts.launch_marker,wire=opts.wire)
     except (ValueError,KeyError,OSError,subprocess.SubprocessError) as error:
         write_json(root/'failure.json',dict(error=str(error)[:1024]))
         sys.exit(f'Replay stopped: {error}')
     finally:
         runner.bundle(root)
+        if opts.wire:
+            from world_frames import comparison
+            comparison(root)
 
 
 if __name__=='__main__':

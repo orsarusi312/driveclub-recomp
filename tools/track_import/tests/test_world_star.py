@@ -372,6 +372,70 @@ class PackTests(unittest.TestCase):
                 offline.replay(root,self.root,archive,exe)
             self.assertEqual(launch.call_count,1)
 
+    def test_wire_stock_storage_patch_guard_and_readback(self):
+        from test_world_wire import tube, route as wire_route
+        import world_wire as wire
+        from functools import partial
+
+        src = self.root/'src'
+        doc = json.loads((src/'pack.json').read_text())
+        fmt,pos,attr,ib,mesh,_ = doc['resources']
+        points,faces = tube()
+        for v,(x,y,z) in points.items():
+            t = ((v-3)//4)/4
+            points[v] = (x,y-.02*t,z-.02*t)
+        path = src/pos['file']
+        data = bytearray(path.read_bytes())
+        for v,p in points.items():
+            struct.pack_into('<3f',data,28+16*v,*p)
+        path.write_bytes(data)
+        path = src/mesh['file']
+        data = path.read_bytes().replace(struct.pack('<BB4I',2,3,3,27,3,123),
+                                         struct.pack('<BB4I',2,3,3,22,3,72))
+        path.write_bytes(data.replace(struct.pack('<5I',3,3,0,3,123),struct.pack('<5I',3,3,0,3,72)))
+        path = src/ib['file']
+        path.write_bytes(path.read_bytes()[:34]+b''.join(world.TRI.pack(*f) for f in faces)+path.read_bytes()[178:])
+        doc['resources'].append(dict(mesh,id=wire.SCENE,order=6,file='scene.res',deps=[mesh['id']]))
+        (src/'scene.res').write_bytes(b'EVOSLITL'+struct.pack('<QI',int(wire.SCENE,16),1))
+        (src/'pack.json').write_text(json.dumps(doc))
+        stock = self.root/world.PACK
+        stock.parent.mkdir()
+        self.cli('rpk','build',src,'-o',stock)
+        scan,verify = runner.pack_tools(self.cli,[])
+        rows = scan(stock)['slots']
+        row = rows[1]
+        marker = self.root/'marker.rpk'
+        original = stock.read_bytes()
+        patch_id = pos['id']
+        def cli(*args):
+            if args[:2]==('track','files'):
+                return '  worlds/canada_road_circuit_02_n_patch.rpk'
+            if args[:2]==('rpk','list'):
+                return 'vertex_buffer  '+patch_id+'  123 test'
+            return self.cli(*args[:4])
+        choose = partial(wire.choose,cmd=cli,inputs=[None]*5)
+        files = {world.PACK:runner.digest(stock)}
+        with patch.object(wire,'TARGET',row['target']),patch.object(wire,'POSITION',pos['id']), \
+             patch.object(wire,'SIBLINGS',()),patch.object(wire,'PREVIOUS',rows[0]['target']), \
+             patch.object(runner,'SLOT_COUNT',2):
+            with self.assertRaisesRegex(ValueError,'competing'):
+                choose(stock,rows,wire_route(),self.root/'selection.json')
+            self.assertFalse(marker.exists())
+            patch_id = '0008000000000099'
+            with self.assertRaisesRegex(ValueError,'shared wire'):
+                wire.validate(row,[dict(rows[0],vertex_last=3),row],points)
+            _,aim,_ = runner.prepare(self.root,stock,marker,wire_route(),files,self.root,
+                                     scan,verify,choose,stage=wire.stage)
+        fresh = scan(marker)['slots'][1]
+        self.assertEqual(aim['signature'],fresh['draw_probe_signature'])
+        self.assertEqual(world.decode(marker,fresh)[1],faces)
+        self.assertEqual(stock.read_bytes(),original)
+        restored = bytearray(marker.read_bytes())
+        for v in points:
+            at = row['source_file_spans'][1]['offset']+28+16*v
+            restored[at:at+12] = original[at:at+12]
+        self.assertEqual(restored,original)
+
     def test_guard_failures(self):
         row = self.rows[1]
         for override in [dict(target='id_1_polyRoadShape742'),dict(skinned=True),

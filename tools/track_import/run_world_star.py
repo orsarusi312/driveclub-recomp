@@ -65,7 +65,7 @@ def png(raw):
     return i,dest.name
 
 
-def capture(command, *, cwd, env, stdout, stderr, aim=None):
+def capture(command, *, cwd, env, stdout, stderr, aim=None, signature=None):
     """At most 18 requests for presented game frames, driven by fresh physics samples."""
     folder = cwd.parent
     frames = folder/'frames'
@@ -74,6 +74,9 @@ def capture(command, *, cwd, env, stdout, stderr, aim=None):
     env.pop('BB_RPK_TRACE_FILE',None)
     env.update(BB_TRACK_PROBE='1', BB_TRACK_PROBE_SOURCE='player',
                BB_FRAME_DUMP_TRIGGER=str(trigger), BB_DUMP_DIR=str(frames))
+    probe = folder/'wire.trigger'
+    if signature:
+        env.update(BB_MESH_PROBE=signature,BB_MESH_PROBE_TRIGGER=str(probe))
     print(f'{folder.name}: follow the road from the start. Frames are captured automatically.',flush=True)
     racing = False
     previous = None
@@ -97,6 +100,8 @@ def capture(command, *, cwd, env, stdout, stderr, aim=None):
             in_range = (distance <= 290 if aim is None else
                         abs(distance-aim['distance_m']) <= 150 and math.dist(previous,aim['center']) <= 120)
             if in_range and distance-last >= (10 if aim else 12) and not trigger.exists():
+                if signature and not requested:
+                    probe.touch(exist_ok=False)
                 trigger.touch(exist_ok=False)
                 requested.append(dict(sample=sample['sample'],distance_m=distance))
                 last = distance
@@ -229,6 +234,10 @@ def bundle(root):
                                      'Benchmark: result ', 'Benchmark: done', 'TrackProbe: enabled',
                                      'Runtime: FFB physics:', 'Runtime: telemetry:', 'Runtime: logiWheelInit',
                                      'Runtime: pad ', 'TrackProbePath:', 'TrackProbe: sample_limit='))))
+            if (folder/'wire.trigger').exists() and (folder/'stderr.log').is_file():
+                with (folder/'stderr.log').open(encoding='utf-8',errors='replace') as log:
+                    lines = [line for line in log if line.startswith('MeshProbe:')]
+                archive.writestr(f'{label}/wire-probe.txt',''.join(lines))
             if not (folder/'approach.json').exists():
                 continue
             data = json.loads((folder/'approach.json').read_text())
@@ -278,7 +287,7 @@ def pack_tools(cmd, dependencies):
     return scan,verify
 
 
-def prepare(root,control,marker,baseline,files,base,scan,verify,choose):
+def prepare(root,control,marker,baseline,files,base,scan,verify,choose,*,stage=world.stage):
     print('Checking the measured approach against native draw ranges...',flush=True)
     report = scan(control)
     rows = report['slots']
@@ -287,7 +296,7 @@ def prepare(root,control,marker,baseline,files,base,scan,verify,choose):
     row,aim,vertices,changed = choose(control,rows,baseline,root/'selection.json')
     before = passage(baseline,aim)
     require(before['passed_planned_coordinate'], 'no measured control pass')
-    expected = world.stage(control,marker,row,aim,vertices,changed,rows)
+    expected = stage(control,marker,row,aim,vertices,changed,rows)
     verify(marker)
     after, = scan(marker,'--target',row['target'])['slots']
     for k in ('target','source_file_spans','mesh_record_offsets','draw_record_offsets','index_first',
@@ -295,6 +304,14 @@ def prepare(root,control,marker,baseline,files,base,scan,verify,choose):
               'shared_buffer_slots','shared_index_buffer_slots','blockers','relocation_buffers'):
         require(row[k] == after[k], f'unexpected change in {k}')
     require(world.decode(marker,after)==expected,'native geometry readback mismatch')
+    if aim.get('shape')=='wire_w':
+        # Signature comes from the verified staged draw, never the source pack.
+        sig = after['draw_probe_signature']
+        stock_fields = row['draw_probe_signature'].split(':')
+        fields = sig.split(':')
+        require(fields[:6]==stock_fields[:6] and fields[6]!=stock_fields[6] and fields[7]==stock_fields[7],
+                'expected a new position prefix and unchanged indices')
+        aim['signature'] = sig
     marker_hash = digest(marker)
     require(marker_hash != files[PACK] == digest(control) and all(digest(base/p)==h for p,h in files.items()),
             'control, source or dependency hash check failed')

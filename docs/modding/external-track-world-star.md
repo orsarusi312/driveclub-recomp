@@ -8,7 +8,86 @@ scenery draw at the start line. The [track notes](tracks.md) distinguish the
 main world from the patch, country-common and level-data packs. This experiment
 edits one small part of one draw in a private copy of the main world only.
 
-## Replay the successful player control first
+## Current test — one overhead span at the crest
+
+The Windows diamond run at `9e85dbb` passed staging, the pack override,
+benchmark and path checks. The driver reported no identifiable diamond
+in 13 captures. The four full frames in the evidence archive (004, 005,
+006 and 008) show the approach and departure without a clear diamond.
+The separate full frame ZIP exceeded the review environment's 32 MiB limit.
+The trigger poses for 004–006 were 54.3, 36.6 and 17.6 m before the
+planned plane. At 006 the centre was already 9.7 m to the side. At 008
+the car was 23.3 m beyond it. Trigger time can differ from presentation.
+
+The edit replaced 16 triangles and eight XYZ rows of part 0 of
+`00088eebd7d478c2_0_polySurfaceShape394`. Part 1 remained stock. Seven
+of the eight new vertices were above the stock Y maximum of 61.1542 m,
+with the top at 65.7577 m. These are stored vertex extrema. The native
+frustum volumes, scene matrix, occlusion and streaming choices remain
+unknown. Even with opposite winding, inherited UVs, normals, alpha tests
+and shader displacement could affect what is visible.
+
+`ScanMeshes` in `tools/modkit/src/cmd_mesh.cpp` reverses local dependency
+IDs. The scene object `00149435813843cd` (the route name) occurs for
+113 of 134 tested slots. This establishes a dependency only. The nearby
+`polySurface556_LOD1/2/3` bounds overlap the area but that does not establish
+an LOD relationship with 394. Full scenery settings do not select a known
+instance or force that part into a draw.
+
+### Why wire 628
+
+Overhead lines are visible against the sky. Three parallel wire meshes in
+the measured corridor have matching extents and similar elevations. Only
+the middle span, `000824a03d712ed9_0_wirePoly628Shape`, is edited. It
+references position buffer `0003bf1dbfe31c28` and has the distinct direct
+scene consumer `00143af50f47b66c` (route suffix `_notground3`). The screen
+association is a testable hypothesis. This run starts from stock, leaving
+394 and wires 627 and 629 unchanged.
+
+Use the replay command below **with** `--wire` and append
+`--launch-marker 'H:\ws-c68eb0ceaa\out\DriveClubGame.diagnostics.exe'`
+for a single drive. No new control or rebuild is needed. The runner uses
+the original archive paths in the validated launcher for a read-only check
+of the Forward patch inventory. A second provider of the target mesh,
+positions or indices blocks the test. The selection report lists direct
+references, similarly named meshes, and nearest preceding local material ID
+hints following dcmod's heuristic. Missing hints may mean external materials.
+These checks cannot decode the active shader or predict patch precedence.
+
+The runner groups the referenced rows into cable cross sections along X,
+checks connectivity between successive sections and spreads them over 19 m
+along Z in a thick W profile. It rejects unexpected layouts, shared XYZ rows,
+escape from the original referenced XYZ box and insufficient projected
+triangle area in either winding. Projected sums may overlap. Native indices,
+other vertex bytes, scene metadata, materials and file layout remain intact.
+The existing whole-file check, RPK verification and fresh decode must pass.
+Normals still describe the original cable, so expect unusual shading.
+
+The planned W centre is (1468, 70.2, 804.5) in stored XYZ. At X=1468 the
+original control and diamond trajectories interpolate to Z=800.54 and
+803.28 respectively, about 8.9 m below the centre at 579.3 and 574.1 m
+travelled. The capture anchor uses the road elevation. The new
+`crossing_confirmed` is an interpolated path test in these coordinates.
+The first capture request arms the existing MeshProbe for the changed
+XYZ prefix and stock index prefix only (4096 equal-count candidates per
+lane at most). A paired binding in `marker/wire-probe.txt` would associate
+the modified bytes with a recorded direct draw. Indirect draws, repacking,
+other LODs and the time window limit a negative result.
+
+Drive through the uphill section past the fence and utility lines. Look
+for a large overhead W growing relative to the poles and passing above
+the car in successive images. Return both `evidence.zip` and
+`comparison.zip` from the new directory. The latter pairs small previews
+by nearest trigger position. It looks for the previous diamond evidence
+by SHA256 under `work/world-replay-*`, using its frame directory or a
+`world-frames.zip` in that experiment, work or repository root matching
+all four embedded images. The diamond drive is a reference for unedited
+wires, not a stock control of all scenery. Missing previews are recorded.
+On a failed gate, keep the reports and stop. The previous 256 weighted
+contacts all reported kind 0 and raw grips 1 and 0. They do not identify
+a native collision provider. No physics data changes here.
+
+## Earlier diamond replay (without --wire)
 
 The original `world-star-jc13fmch` control at `a3093ea` is complete. Use
 [replay_world_star.py](../../tools/track_import/replay_world_star.py) from this
