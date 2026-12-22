@@ -2,12 +2,31 @@
 
 `BB_TRACK_PROBE=1` enables **read-only observation**, compiled only into a
 `BB_DIAGNOSTICS=ON` Windows build. It does not register collision, set the car's
-pose or inject contacts. It reuses `ffb_inputs_hook` in `runtime_pad.c`, reached
+pose or inject contacts. The default source (`BB_TRACK_PROBE_SOURCE=ffb`
+or unset) reuses `ffb_inputs_hook` in `runtime_pad.c`, reached
 through the existing signature-checked guest `+0xe0f5d0` hook, with caller
 `+0xd93c3e`. No additional hook is installed. The hook is installed from the
 existing `logi_init` path (`runtime_logiwheel.inc`); absence of that initialization
 or the matching signature means there will be no samples. A wheel isn't required
-by the probe code itself, but that game initialization path must be exercised.
+by the probe code itself. Wheel connection gates other LogiWheel operations.
+Installation alone gives no guarantee of callback execution or caller identity.
+
+For [world-star](external-track-world-star.md) set `BB_TRACK_PROBE_SOURCE=player`
+as well as `BB_TRACK_PROBE=1`. Standard pad open requests the existing guarded
+telemetry hook at `+0xd93044` targeting `+0xd93790`. It follows local player zero
+through the controller, driver and simulation interface. The sampler takes the
+current state and drivetrain before publication to the telemetry cache, and
+releases its identity on a failed lookup. This requires no connected wheel,
+UDP output, trigger settings or script mod. An unknown source disables sampling.
+
+`TrackProbe: enabled` now confirms configuration before either callback.
+`TrackProbePath: phase=racing` and `phase=done` give cumulative benchmark
+counters. Compare the two snapshots. Individual counters can straddle a call.
+`ffb_calls`, `ffb_caller`, `ffb_active` count entries, matching returns and
+matching returns with active input. `player_calls`, `player_zero`, the named
+lookup failures, `found` and `ready` distinguish the other path's stages.
+`busy` counts skips at the capture guard. A valid centre still requires four
+readable, finite wheel samples and a nonzero heading vector.
 
 The helper `runtime_track_probe.h` uses only offsets already read/documented by
 the runtime: world wheel/contact positions, wheel loads, up to three contact
@@ -31,15 +50,13 @@ use diagnostic runs for evidence and disable the probe for performance tests.
 Portable test:
 
 ```bash
-gcc -std=c11 -Wall -Wextra -Werror tools/track_probe_test.c -lm -o out/track-probe-test
+gcc -std=c11 -Wall -Wextra -Werror tools/track_probe_test.c -pthread -lm -o out/track-probe-test
 out/track-probe-test
 ```
 
 These tests exercise the helper against synthetic memory, including bounded
 reads, no source writes, overflow/NaN handling, sample limits and restart identity.
-They do not execute the Windows hook. In this work the helper additionally
-passed GCC AddressSanitizer/UBSan. A Linux syntax check of `runtime_pad.c` passed,
-but its Windows-only integration was not compiled or run here.
+They exercise route selection and failure counters, without executing guest code.
 
 ## Windows build and isolated runtime experiment
 
@@ -53,8 +70,8 @@ BB_DIAGNOSTICS=ON bash build.sh
 The executable is **`out/DriveClubGame.diagnostics.exe`**, not the release
 `DriveClubGame.exe`. Copy it under that distinct name alongside the runtime DLLs
 in a separate copy of your installation. Do not overwrite existing executables.
-The Linux environment has no MinGW cross-compiler; no Windows executable is
-included in the handoff. The following procedure has not run on Windows here.
+Use the world-star instructions above for the isolated player experiment.
+The following older standalone procedure uses the default FFB source.
 
 Use a fresh run directory, private saves and GPU cache. Adapt all paths below.
 `Prep` points to already prepared files from your legal installation; reading

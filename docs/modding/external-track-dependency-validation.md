@@ -50,7 +50,7 @@ ASAN_OPTIONS=detect_leaks=1 UBSAN_OPTIONS=halt_on_error=1 \
   DCMOD="$PWD/out/dcmod-asan" TRACK_FIXTURE="$PWD/work/track-fixture.rpk" \
   python3 -m unittest discover -s tools/track_import/tests -v
 gcc -std=c11 -O1 -g -fsanitize=address,undefined -fno-pie -no-pie \
-  -Wall -Wextra -Werror tools/track_probe_test.c -lm -o out/track-probe-asan
+  -Wall -Wextra -Werror tools/track_probe_test.c -pthread -lm -o out/track-probe-asan
 out/track-probe-asan
 blender --background --python-exit-code 1 --python tools/track_import/tests/blender_smoke.py
 g++ -O2 -std=c++20 tools/motion_blur_test.cpp -o out/tests/motion_blur_test

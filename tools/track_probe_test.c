@@ -2,6 +2,50 @@
 #include "../src/runtime_track_probe.h"
 #include <assert.h>
 #include <stdio.h>
+#include <pthread.h>
+
+#define BB_DIAGNOSTIC_ENV(name) (!strcmp(name,"BB_TRACK_PROBE") ? "1" : "player")
+#include "../src/runtime_track_route.inc"
+
+static uintptr_t seen_state, seen_drive;
+static unsigned steps;
+static void track_probe_step(uintptr_t state, uintptr_t drive) {
+    ++steps;
+    seen_state=state;
+    seen_drive=drive;
+}
+static void test_route(void) {
+    assert(track_route(NULL,"player")==TRACK_OFF && track_route("0","player")==TRACK_OFF);
+    assert(track_route("1",NULL)==TRACK_FFB && track_route("1","ffb")==TRACK_FFB);
+    assert(track_route("1","unknown")==TRACK_OFF);
+    track_ffb_sample(1,2);
+    track_player_sample(6,1,2,3);
+    assert(!steps);
+    track_source=TRACK_FFB;
+    track_ffb_sample(1,2);
+    track_player_sample(6,1,2,3);
+    assert(steps==1 && seen_state==1 && seen_drive==2);
+    assert(track_wants_player());
+    track_ffb_event(false,false);
+    track_ffb_event(true,false);
+    track_ffb_event(true,true);
+    track_ffb_sample(4,5);
+    assert(track_counts.ffb_calls==3 && track_counts.ffb_caller==2 && track_counts.ffb_active==1);
+    assert(steps==1);
+    track_player_entry(1);
+    track_player_entry(0);
+    assert(track_counts.player_calls==2 && track_counts.player_zero==1);
+    track_player_sample(6,10,20,30);
+    assert(steps==2 && seen_state==10 && seen_drive==30 && track_counts.ready==1);
+    track_player_sample(4,10,20,30);
+    assert(steps==3 && !seen_state && !seen_drive);
+    track_player_sample(6,0,20,30);
+    track_player_sample(6,10,0,30);
+    track_player_sample(6,10,20,0);
+    assert(steps==6 && !seen_state && !seen_drive && track_counts.ready==1);
+    assert(track_counts.no_state==1 && track_counts.no_setup==1 && track_counts.no_drive==1);
+    runtime_track_probe_report("done");
+}
 
 typedef struct Memory { unsigned char bytes[0xa000]; unsigned reads; } Memory;
 static bool read_memory(void *ctx,uint64_t address,void *out,size_t size) {
@@ -13,6 +57,7 @@ static void put_f(Memory *m,size_t address,float value) { memcpy(m->bytes+addres
 static void put_u64(Memory *m,size_t address,uint64_t value) { memcpy(m->bytes+address,&value,8); }
 static void put_i(Memory *m,size_t address,int32_t value) { memcpy(m->bytes+address,&value,4); }
 int main(void) {
+    test_route();
     DcTrackProbeGate gate={0};
     assert(dc_track_probe_due(&gate,0,0,0)==DC_TRACK_PROBE_NONE);
     assert(dc_track_probe_due(&gate,1,2,100)==DC_TRACK_PROBE_SAMPLE);

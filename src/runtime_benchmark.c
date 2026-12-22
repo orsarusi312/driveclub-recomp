@@ -386,6 +386,9 @@ int runtime_benchmark_marker(const char *guest) {
     }
     printf("Benchmark: %s at %.1f s\n", name, (t - t_config) / 1000.0);
     if (!strcmp(name, "racing") && phase == WAITING) {
+#if defined(_WIN32) && BB_DIAGNOSTICS
+        runtime_track_probe_report("racing");
+#endif
         t_race = t;
         t_measure = t + cfg.warmup * 1000.0;
         __atomic_store_n(&phase, WARMUP, __ATOMIC_RELEASE);
@@ -476,6 +479,9 @@ static void finish(double t) {
     FILE *f = fopen(out_path, "wb");
     if (f) { fprintf(f, "%s\n%s\n", line, ran); fclose(f); }
     else printf("Benchmark: cannot write %s\n", out_path);
+#if defined(_WIN32) && BB_DIAGNOSTICS
+    runtime_track_probe_report("done");
+#endif
     printf("Benchmark: done, exiting\n");
     fflush(NULL);
     _exit(0); /* like a crash stop: GPU, audio and guest threads are still running */

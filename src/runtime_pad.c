@@ -99,6 +99,9 @@ static void touch_click(PadData *d, int right) {
  * game has read a pad. */
 static PadData pad_last_read;   /* the last read of any port, under lock */
 #ifdef _WIN32
+#if BB_DIAGNOSTICS
+#include "runtime_track_route.inc"
+#endif
 #include "runtime_haptics.inc"   /* DualSense haptics from the car data, over the controller's USB sound card */
 #include "runtime_telemetry.inc"   /* the player's car every frame: telemetry out and adaptive triggers (off unless asked for) */
 #else
@@ -690,7 +693,12 @@ static int32_t open_port(int32_t user, int32_t type, int32_t index, bool ext) {
     return free_slot+1;
 }
 static ABI int32_t pad_open(int32_t user, int32_t type, int32_t index, const void *param) {
+#if defined(_WIN32) && BB_DIAGNOSTICS
+    const bool player_probe=track_wants_player();
+    if (tele_wanted() || player_probe) tele_install();
+#else
     if (tele_wanted()) tele_install();
+#endif
     (void)param;
     return open_port(user,type,index,false);
 }
@@ -1017,8 +1025,7 @@ static void surface_feel(uintptr_t vehicle, const float *st) {
     }
     if (any && !ffb_tex_live) { ffb_tex_live=true; printf("Runtime: FFB road: each front tyre rolls over its surface's own bumps (in place of the game's kerb and surface waves)\n"); }
 }
-/* Opt-in track evidence uses the existing signature-checked FFB hook, even with
- * the game FFB model. It adds no hooks and never changes guest state. */
+/* The selected producer uses the same bounded, checked capture routine. */
 #if BB_DIAGNOSTICS
 #include "runtime_track_probe.h"
 static bool track_probe_guest_read(void *context, uint64_t address, void *out, size_t size) {
@@ -1027,18 +1034,11 @@ static bool track_probe_guest_read(void *context, uint64_t address, void *out, s
     return car_dump_read((uintptr_t)address,out,size);
 }
 static void track_probe_step(uintptr_t state, uintptr_t vehicle) {
-    static int enabled=-1;
     static unsigned char busy;
     static DcTrackProbeGate gate;
     /* The callback normally runs on the player physics thread. Skip concurrent
      * arrivals rather than blocking it or racing the diagnostic counters. */
-    if (__atomic_test_and_set(&busy,__ATOMIC_ACQUIRE)) return;
-    if (enabled<0) {
-        const char *env=BB_DIAGNOSTIC_ENV("BB_TRACK_PROBE");
-        enabled=env && !strcmp(env,"1");
-        if (enabled) printf("TrackProbe: enabled schema=1 interval_ms=500 max_samples=600 read_only=1 normals=unavailable\n");
-    }
-    if (!enabled) { __atomic_clear(&busy,__ATOMIC_RELEASE); return; }
+    if (__atomic_test_and_set(&busy,__ATOMIC_ACQUIRE)) { TRACK_COUNT(busy); return; }
     const uint64_t stamp=now_us();
     const int action=dc_track_probe_due(&gate,state,vehicle,stamp);
     if (action==DC_TRACK_PROBE_RELEASE) printf("TrackProbe: release epoch=%u\n",gate.epoch);
@@ -1070,14 +1070,18 @@ static void track_probe_step(uintptr_t state, uintptr_t vehicle) {
     __atomic_clear(&busy,__ATOMIC_RELEASE);
 }
 #else
-#define track_probe_step(state, vehicle) ((void)0)
+#define track_ffb_sample(state, vehicle) ((void)0)
 #endif
 /* caller_rbp and ret: the caller's frame and the return address, passed in by the patched code */
 static ABI void ffb_inputs_hook(uint8_t *obj, const uint8_t *in, const uintptr_t *caller, uintptr_t ret) {
     memcpy(obj+0xf4,in,0x30);
-    if (ret!=runtime_image_base+0xd93c3e) return;
+    const bool player_caller=ret==runtime_image_base+0xd93c3e;
+#if BB_DIAGNOSTICS
+    track_ffb_event(player_caller,player_caller && in[0]);
+#endif
+    if (!player_caller) return;
     if (!in[0]) {   /* no car under the player's control */
-        track_probe_step(0,0);
+        track_ffb_sample(0,0);
         tyre_grip_release();
         ffb_tex_amp[0]=ffb_tex_amp[1]=0.0f;
         surface_nknown=0;
@@ -1090,7 +1094,7 @@ static ABI void ffb_inputs_hook(uint8_t *obj, const uint8_t *in, const uintptr_t
     const uintptr_t state=*(const uintptr_t *)(iface+0x8), setup=*(const uintptr_t *)(iface+0x20), sim=*(const uintptr_t *)(setup+0x8);
     if (state!=ffb_car.state || setup!=ffb_car.setup) printf("Runtime: FFB physics: car state %p, setup %p, drivetrain %p\n",(void *)state,(void *)setup,(void *)sim);
     ffb_car.state=state; ffb_car.setup=setup; ffb_car.sim=sim;
-    track_probe_step(state,sim);
+    track_ffb_sample(state,sim);
     __atomic_store_n(&ffb_car.step_us,now_us(),__ATOMIC_RELEASE);
     diff_override(sim);
     tyre_watch();
@@ -1108,6 +1112,9 @@ static ABI void ffb_inputs_hook(uint8_t *obj, const uint8_t *in, const uintptr_t
     if (ffb_physics) ffb_physics_step((const float *)state,in,setup);   /* the setup tells cars apart (the state's memory is reused) */
 }
 static void ffb_hook_install(void) {
+#if BB_DIAGNOSTICS
+    track_wants_player();
+#endif
     static bool done;
     if (done || !runtime_image_base) return;
     done=true;

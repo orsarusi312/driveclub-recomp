@@ -1,5 +1,5 @@
 /* SPDX-License-Identifier: GPL-2.0-or-later
- * Bounded, read-only diagnostics for the existing eboot 1.28 player FFB callback.
+ * Bounded, read-only diagnostics for the eboot 1.28 FFB or local-player callbacks.
  * Offsets are those already used by runtime_pad.c; this is not collision injection.
  */
 #ifndef DC_RUNTIME_TRACK_PROBE_H

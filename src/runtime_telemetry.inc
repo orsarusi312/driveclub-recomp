@@ -340,12 +340,18 @@ static void tele_sample(int index) {
         if (!iface) break;
         stage=6;
     } while (0);
+#if BB_DIAGNOSTICS
+    if (stage<6) track_player_sample(stage,0,0,0);
+#endif
     if (stage!=stage_logged) {   /* where the chain stops, when it changes: no car, or the game's code is not what was read */
         stage_logged=stage;
         printf("Runtime: telemetry: car chain stage %d%s\n",stage,stage==6 ? " (car found)" : "");
     }
     if (stage<6) { tele_car.us=0; return; }
     const uintptr_t state=tele_rd(iface,0x8), setup=tele_rd(iface,0x20), drive=tele_rd(setup,0x8);
+#if BB_DIAGNOSTICS
+    track_player_sample(stage,state,setup,drive);
+#endif
     if (!state || !setup || !drive) { tele_car.us=0; return; }
     const float speed=((tele_float_fn)tele_vt(driver,0x180))(driver);
     tele_car.state=state; tele_car.setup=setup; tele_car.drive=drive; tele_car.speed=speed;
@@ -356,6 +362,9 @@ static void tele_sample(int index) {
 }
 
 static ABI void tele_entry(void *a, int type, void *b, int index) {
+#if BB_DIAGNOSTICS
+    track_player_entry(index);
+#endif
     if (index==0) tele_sample(index);
     ((tele_entry_fn)(runtime_image_base+0xd93790))(a,type,b,index);
 }

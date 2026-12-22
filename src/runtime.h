@@ -87,6 +87,9 @@ void runtime_file_add_mods(const char *dir);
 /* Game-file lookups that found nothing: on disk (and the time they took) and answered from memory. */
 void runtime_file_miss_stats(uint64_t *slow, uint64_t *fast, uint64_t *slow_us);
 /* Benchmark mode (BB_BENCHMARK, runtime_benchmark.c). */
+#if defined(_WIN32) && BB_DIAGNOSTICS
+void runtime_track_probe_report(const char *phase);
+#endif
 void runtime_benchmark_configure(const char *user);
 const char *runtime_benchmark_guest_arg(void);
 int runtime_benchmark_marker(const char *guest);
