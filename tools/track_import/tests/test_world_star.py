@@ -2,7 +2,7 @@
 import json
 import io
 import os
-from pathlib import Path
+from pathlib import Path, PureWindowsPath
 import struct
 import subprocess
 import sys
@@ -17,12 +17,69 @@ sys.path.insert(0,str(Path(__file__).resolve().parents[1]))
 import run_world_star as runner
 import world_star as world
 
+PLAYER = runner.PLAYER_SOURCE+'\n'+runner.PLAYER_INSTALLED+'\n'
+EXE = b'TrackProbePath: source=%s\0BB_TRACK_PROBE_SOURCE\0BB_FRAME_DUMP_TRIGGER'
+
 
 def route():
     return [dict(sample=i,epoch=1,us=500000*i,center=(0,50,15*i)) for i in range(21)]
 
 
 class WorldTests(unittest.TestCase):
+    def test_windows_input_keys(self):
+        base = PureWindowsPath(r'H:\DC-Track-Test\work\visual-recovery')
+        paths = [world.PACK,'global.rpk','worlds/canada_common.rpk']
+        with patch.object(runner,'digest',return_value='hash'):
+            result = runner.input_hashes(base,[base/p for p in paths])
+        self.assertEqual(list(result),paths)
+        self.assertEqual(result[world.PACK],'hash')
+
+    def test_stale_pair_runtime_and_changed_binary_blocked(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            exe = Path(tmp)/runner.vehicle.EXE
+            exe.write_bytes(b'TrackProbe: enabled BB_TRACK_PROBE BB_FRAME_DUMP_TRIGGER')
+            with self.assertRaisesRegex(ValueError,'rebuild'):
+                runner.verify_runtime(exe,runner.digest(exe))
+            exe.write_bytes(EXE)
+            with self.assertRaisesRegex(ValueError,'hash mismatch'):
+                runner.verify_runtime(exe,'00'*32)
+
+    def test_callback_diagnostics_and_race_deltas(self):
+        old = "Runtime: FFB physics: reading the car's simulation\nBenchmark: racing at 14.5 s\n"
+        self.assertIn('source unconfirmed',runner.telemetry(old,0)['reason'])
+        self.assertIn('installation',runner.telemetry(runner.PLAYER_SOURCE+old,0)['reason'])
+        start = PLAYER+old+'TrackProbePath: phase=racing player_calls=10 player_zero=5 ready=2 no_slot=3\n'
+        def check(calls,zero,ready,extra=''):
+            return runner.telemetry(start+f'TrackProbePath: phase=done player_calls={calls} '
+                                    f'player_zero={zero} ready={ready} no_slot=3 no_interface=2\n'+extra,0)
+        self.assertIn('no player callback',check(10,5,2)['reason'])
+        self.assertIn('player zero',check(12,5,2)['reason'])
+        self.assertEqual(check(12,7,2)['reason'],'player lookup stopped at no_interface')
+        self.assertIn('invalid wheel',check(12,7,4,'TrackProbe: sample=3 pose_valid=0')['reason'])
+        self.assertIn('budget',check(12,7,4,'TrackProbe: sample_limit=600')['reason'])
+
+    def test_failed_control_preserves_reason_in_zip(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            folder = Path(tmp)/'control'
+            folder.mkdir()
+            (folder/'stdout.log').write_text(PLAYER+'Benchmark: racing at 1 s\n')
+            (folder/'requests.json').write_text('[]')
+            with self.assertRaisesRegex(ValueError,'incomplete callback'):
+                runner.evidence(folder)
+            runner.bundle(folder.parent)
+            with zipfile.ZipFile(folder.parent/'evidence.zip') as archive:
+                self.assertEqual(json.loads(archive.read('control/telemetry.json'))['valid_racing_poses'],0)
+                self.assertIn(runner.PLAYER_SOURCE.encode(),archive.read('control/diagnostic-lines.txt'))
+
+    def test_ffb_coverage_independent_of_valid_player_poses(self):
+        for end,expected in [((1,1,0),'no FFB callback'), ((2,1,0),'no matching FFB caller'),
+                             ((2,2,0),'without active input'), ((2,2,1),'with active input')]:
+            log = PLAYER+'TrackProbePath: phase=racing ffb_calls=1 ffb_caller=1 ffb_active=0\n'
+            log += 'TrackProbePath: phase=done ffb_calls=%d ffb_caller=%d ffb_active=%d\n' % end
+            result = runner.telemetry(log,42)
+            self.assertIn(expected,result['ffb_coverage'])
+            self.assertEqual(result['reason'],'valid racing poses')
+
     def test_geometry_and_passage(self):
         aim = list(world.approaches(route()))[0]
         self.assertEqual(aim['center'],(-8,53.5,75))
@@ -76,6 +133,9 @@ class WorldTests(unittest.TestCase):
             child = """
 import os,time,pathlib
 assert os.environ['BB_TRACK_PROBE']=='1' and 'BB_RPK_TRACE_FILE' not in os.environ
+assert os.environ['BB_TRACK_PROBE_SOURCE']=='player'
+print('TrackProbePath: source=player schema=1')
+print("Runtime: telemetry: reading the player's car every frame")
 trigger = pathlib.Path(os.environ['BB_FRAME_DUMP_TRIGGER'])
 print('Benchmark: racing at 5.1 s',flush=True)
 for i in range(22):
@@ -198,8 +258,10 @@ class PackTests(unittest.TestCase):
             (base/name).write_bytes(self.stock.read_bytes())
         out = self.root/'out'
         out.mkdir()
-        exe = out/vehicle.EXE
-        exe.write_bytes(b'exe')
+        build = self.root/'build'
+        (build/'out').mkdir(parents=True)
+        exe = build/'out'/vehicle.EXE
+        exe.write_bytes(EXE)
         (out/'dcmod.exe').write_bytes(b'cli')
         launches = []
 
@@ -218,7 +280,7 @@ class PackTests(unittest.TestCase):
             (folder/'user/profile.sav').write_bytes(b'changed clone')
             for name in (world.PACK,'global.rpk'):
                 stdout.write(f'Runtime: replaced by mods folder: /app0/{name}\n'.encode())
-            stdout.write(b'Benchmark: racing at 4 s\n')
+            stdout.write(PLAYER.encode()+b'Benchmark: racing at 4 s\n')
             (folder/'frames').mkdir()
             requests = []
             for i in range(18):
@@ -242,13 +304,13 @@ class PackTests(unittest.TestCase):
                 args = [sys.executable,'-c','print("synthetic")']
             return real_popen(args,*rest,**kwargs)
 
-        with patch.object(vehicle,'CLANG64',out), patch.object(vehicle,'EXE_HASH',runner.digest(exe)), \
+        with patch.object(vehicle,'CLANG64',out), \
              patch.object(vehicle,'read_inputs',return_value=[base]*5), patch.object(vehicle,'full_detail',detail), \
              patch.object(runner,'capture',drive), patch.object(runner,'SLOT_COUNT',2), \
              patch.object(runner,'dc',cli), \
              patch.object(subprocess,'Popen',popen):
             archive.__enter__.return_value = SimpleNamespace(stdout=io.BytesIO(self.stock.read_bytes()),returncode=0)
-            runner.compare(self.root,experiment)
+            runner.compare(build,experiment,self.root,runner.digest(exe))
         self.assertEqual(launches,['control','marker'])
         self.assertEqual((save/'profile.sav').read_bytes(),b'original')
         runner.bundle(experiment)

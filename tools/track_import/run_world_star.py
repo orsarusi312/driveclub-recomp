@@ -1,6 +1,7 @@
 #!/usr/bin/env python3
 # SPDX-License-Identifier: GPL-2.0-or-later
-"""One stock approach and one conditional scenery comparison. No runtime rebuild."""
+"""One stock approach and one conditional scenery comparison with player telemetry."""
+import argparse
 import hashlib
 import json
 import math
@@ -24,6 +25,8 @@ from vehicle_marker import check_loader
 from world_star import PACK, write_json
 
 SLOT_COUNT = 2641
+PLAYER_SOURCE = 'TrackProbePath: source=player schema=1'
+PLAYER_INSTALLED = "Runtime: telemetry: reading the player's car every frame"
 WHEEL = re.compile(r'TrackProbe: sample=(\d+) wheel=(\d) position=([-0-9.,]+) load_N=([-0-9.]+)')
 POSE = re.compile(r'TrackProbe: sample=(\d+) epoch=(\d+) us=(\d+) .*?pose_valid=1 center=([-0-9.,]+) heading_rad=([-0-9.]+)')
 SURFACE = re.compile(r'TrackProbe: sample=(\d+) wheel=(\d) surface_slot=(\d).*?weight_valid=1 weight=([-0-9.]+) valid=1 kind=(-?\d+) grip_28=([-0-9.]+) grip_30=([-0-9.]+)')
@@ -69,7 +72,8 @@ def capture(command, *, cwd, env, stdout, stderr):
     frames.mkdir()
     trigger = frames/'next'
     env.pop('BB_RPK_TRACE_FILE',None)
-    env.update(BB_TRACK_PROBE='1', BB_FRAME_DUMP_TRIGGER=str(trigger), BB_DUMP_DIR=str(frames))
+    env.update(BB_TRACK_PROBE='1', BB_TRACK_PROBE_SOURCE='player',
+               BB_FRAME_DUMP_TRIGGER=str(trigger), BB_DUMP_DIR=str(frames))
     print(f'{folder.name}: drive straight from the start, staying on the road. '
           'The first 290 metres are sampled automatically.',flush=True)
     racing = False
@@ -98,6 +102,55 @@ def capture(command, *, cwd, env, stdout, stderr):
     return process
 
 
+def telemetry(log, valid):
+    """Separate installation, callback reachability, player lookup and sample quality."""
+    snapshots = {}
+    for phase,fields in re.findall(r'TrackProbePath: phase=(racing|done) ([^\r\n]+)',log):
+        snapshots[phase] = {k:int(v) for k,v in re.findall(r'(\w+)=(\d+)',fields)}
+    start = snapshots.get('racing',{})
+    counts = {k:v-start.get(k,0) for k,v in snapshots.get('done',{}).items()}
+    race = log.partition('Benchmark: racing at ')[2]
+    def complete(keys):
+        return all(k in start and k in counts and counts[k]>=0 for k in keys)
+
+    def ffb():
+        if not complete(('ffb_calls','ffb_caller','ffb_active')):
+            return 'unknown'
+        if not counts['ffb_calls']:
+            return 'no FFB callback during race'
+        if not counts['ffb_caller']:
+            return 'no matching FFB caller during race'
+        if not counts['ffb_active']:
+            return 'matching FFB caller without active input'
+        return 'matching FFB caller with active input'
+
+    def reason():
+        if PLAYER_SOURCE not in log:
+            return 'player source unconfirmed (build, environment or initialization)'
+        if PLAYER_INSTALLED not in log:
+            return 'player hook installation unconfirmed (check pad open and telemetry messages)'
+        if valid:
+            return 'valid racing poses'
+        if 'TrackProbe: sample_limit=' in log:
+            return 'sample budget exhausted'
+        if 'pose_valid=0' in race:
+            return 'invalid wheel position, load or axle direction'
+        if not complete(('player_calls','player_zero','ready')):
+            return 'incomplete callback evidence'
+        if not counts['player_calls']:
+            return 'no player callback during race'
+        if not counts['player_zero']:
+            return 'no local player zero during race'
+        if not counts['ready']:
+            stops = [k for k in ('no_manager','no_slot','no_controller','no_driver','not_driving',
+                     'no_interface','no_state','no_setup','no_drive') if counts.get(k)]
+            return 'player lookup stopped at ' + (', '.join(stops) or 'unknown stage')
+        return 'player ready but no pose lines (check busy, budget and log)'
+    return dict(reason=reason(), ffb_coverage=ffb(), valid_racing_poses=valid, invalid_racing_poses=race.count('pose_valid=0'),
+                invalid_wheels=race.count('invalid_position_or_load=1'), snapshots=snapshots,
+                racing_counts=counts, player_confirmed=PLAYER_SOURCE in log and PLAYER_INSTALLED in log)
+
+
 def evidence(folder):
     log = (folder/'stdout.log').read_text(encoding='utf-8',errors='replace')
     samples, surfaces, wheels = [], [], []
@@ -113,6 +166,10 @@ def evidence(folder):
         if m and float(m[4]) > 0:
             surfaces.append(dict(sample=int(m[1]),wheel=int(m[2]),slot=int(m[3]),weight=float(m[4]),
                                  kind=int(m[5]),grip_28=float(m[6]),grip_30=float(m[7])))
+    status = telemetry(log,len(samples))
+    write_json(folder/'telemetry.json',status)
+    print(f"{folder.name}: {status['reason']}, poses={len(samples)}, wheels={len(wheels)}, "
+          f"weighted contacts={len(surfaces)}",flush=True)
     requests = json.loads((folder/'requests.json').read_text())
     for raw in sorted((folder/'frames').glob('output_*.raw')):
         i,name = png(raw)
@@ -120,7 +177,7 @@ def evidence(folder):
         requests[i]['image'] = name
     write_json(folder/'approach.json',dict(samples=samples,requests=requests,wheels=wheels,
                                            weighted_contacts=surfaces))
-    require(samples, 'no valid racing TrackProbe samples; preserve stdout.log')
+    require(samples and status['player_confirmed'], status['reason']+'; see telemetry.json and stdout.log')
     require(sum('image' in r for r in requests) >= 4, 'insufficient presented frames; preserve approach.json')
     return samples
 
@@ -159,7 +216,7 @@ def bundle(root):
                 archive.write(root/name,name)
         for label in ('control','marker'):
             folder = root/label
-            for name in ('approach.json','requests.json','result.txt','exit-code.txt'):
+            for name in ('approach.json','telemetry.json','requests.json','result.txt','exit-code.txt'):
                 if (folder/name).is_file():
                     archive.write(folder/name,f'{label}/{name}')
             log = folder/'stdout.log'
@@ -168,7 +225,8 @@ def bundle(root):
                 archive.writestr(f'{label}/diagnostic-lines.txt','\n'.join(line for line in lines if
                     line.startswith(('Runtime: replaced by mods folder: /app0/', 'Benchmark: racing at ',
                                      'Benchmark: result ', 'Benchmark: done', 'TrackProbe: enabled',
-                                     'Runtime: FFB physics: reading'))))
+                                     'Runtime: FFB physics:', 'Runtime: telemetry:', 'Runtime: logiWheelInit',
+                                     'Runtime: pad ', 'TrackProbePath:', 'TrackProbe: sample_limit='))))
             if not (folder/'approach.json').exists():
                 continue
             data = json.loads((folder/'approach.json').read_text())
@@ -196,22 +254,32 @@ def bundle(root):
     print(f'Evidence: {target}',flush=True)
 
 
-def compare(repo, root):
-    work = repo/'work'
+def input_hashes(base, paths):
+    return {p.relative_to(base).as_posix():digest(p) for p in paths}
+
+
+def verify_runtime(exe, expected):
+    require(exe.is_file() and digest(exe)==expected, 'world diagnostics executable missing or hash mismatch')
+    data = exe.read_bytes()
+    require(all(tag in data for tag in (b'TrackProbePath: source=',b'BB_TRACK_PROBE_SOURCE',
+                                        b'BB_FRAME_DUMP_TRIGGER')), 'rebuild player-probe diagnostics first')
+
+
+def compare(repo, root, data_root, exe_hash):
+    work = data_root/'work'
     pair, save = work/vehicle.PAIR, work/vehicle.SAVE/'user'
     env = vehicle.child_env(vehicle.CLANG64)
-    tool = repo/'out/dcmod.exe'
+    tool = data_root/'out/dcmod.exe'
+    exe = repo/'out'/vehicle.EXE
+    verify_runtime(exe,exe_hash)
     inputs = vehicle.read_inputs(pair/'launch.cmd')
-    exe = next((p for p in (pair/'runtime'/vehicle.EXE,repo/'out'/vehicle.EXE)
-                if p.is_file() and digest(p)==vehicle.EXE_HASH),None)
-    require(exe,'verified diagnostics executable missing')
     hashes = vehicle.tree_hashes(save)
     base = work/'visual-recovery'
     source = base/PACK
     dependencies = [base/'global.rpk',base/'worlds/canada_common.rpk']
     require(all(p.is_file() for p in [source,*dependencies]), 'missing visual-recovery world or dependency')
     require(shutil.disk_usage(root).free > 5*1024**3, 'need 5 GiB free for isolated run')
-    files = {str(p.relative_to(base)):digest(p) for p in [source,*dependencies]}
+    files = input_hashes(base,[source,*dependencies])
     def cmd(*args):
         return dc(tool,env,*args)
     def scan(path,*filters):
@@ -236,7 +304,7 @@ def compare(repo, root):
              'road_region_volume','dem','dem_tile','octree','scene_object'}
     counts = Counter(line.split()[0] for line in cmd('rpk','list',source).splitlines() if line.strip())
     write_json(root/'run.json',dict(commit=subprocess.check_output(['git','rev-parse','HEAD'],cwd=repo,text=True).strip(),
-               inputs=files,graphics=gh,exe=digest(exe),tool=digest(tool),race=vehicle.RACE,
+               inputs=files,graphics=gh,exe=exe_hash,tool=digest(tool),race=vehicle.RACE,track_probe_source='player',
                world_resource_counts={k:counts[k] for k in sorted(kinds)}))
     control, marker = (root/label/'mods'/PACK for label in ('control','marker'))
     control.parent.mkdir(parents=True)
@@ -247,7 +315,7 @@ def compare(repo, root):
         local = folder/'runtime'
         local.mkdir()
         shutil.copyfile(exe,local/vehicle.EXE)
-        require(digest(local/vehicle.EXE)==vehicle.EXE_HASH,'runtime copy mismatch')
+        require(digest(local/vehicle.EXE)==exe_hash,'runtime copy mismatch')
         vehicle.launch(folder,local,inputs,save,hashes,expected,vehicle.CLANG64,graphics,gh,
                        pack_name=PACK,capture=capture)
         return evidence(folder)
@@ -288,10 +356,15 @@ if __name__ == '__main__':
     try:
         require(sys.platform=='win32','requires the verified Windows installation')
         repo = Path(__file__).resolve().parents[2]
-        root = Path(tempfile.mkdtemp(prefix='world-star-',dir=repo/'work'))
+        parser = argparse.ArgumentParser(description=__doc__)
+        parser.add_argument('--data-root',type=Path,default=repo)
+        parser.add_argument('--exe-sha256',required=True)
+        opts = parser.parse_args()
+        data_root = opts.data_root.resolve()
+        root = Path(tempfile.mkdtemp(prefix='world-star-',dir=data_root/'work'))
         print(f'Experiment directory: {root}',flush=True)
         try:
-            compare(repo,root)
+            compare(repo,root,data_root,opts.exe_sha256.lower())
         except (ValueError,KeyError,OSError,subprocess.SubprocessError) as error:
             write_json(root/'failure.json',dict(error=str(error)[:1024]))
             raise

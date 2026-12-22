@@ -10,21 +10,42 @@ edits one small part of one draw in a private copy of the main world only.
 
 ## Run once on the existing Windows installation
 
-Close the game. Reserve at least 5 GiB on H, more for 4K or frame generation.
-Use the existing diagnostics executable and dcmod. From the updated branch run
+Close the game. Reserve space for a clean build plus at least 5 GiB on H for
+captures and private game files, more for 4K or frame generation. Use a separate
+worktree so the local path workaround, earlier binaries and experiments stay intact.
+From PowerShell with Git and Windows Python on PATH, use the reviewed commit
+on the development branch. The example builds the fetched tip.
 
 ```powershell
-Set-Location -LiteralPath 'H:\DC-Track-Test'
-python .\tools\track_import\run_world_star.py
+$ErrorActionPreference = 'Stop'
+$data = 'H:\DC-Track-Test'
+Set-Location -LiteralPath $data
+git fetch https://github.com/orsarusi312/driveclub-recomp.git refs/heads/feat/external-track-foundation
+if ($LASTEXITCODE -ne 0) { throw 'Fetch failed' }
+$name = 'ws-' + [guid]::NewGuid().ToString('N').Substring(0,10)
+$build = "H:\$name"
+git -c core.autocrlf=false worktree add --detach $build FETCH_HEAD
+if ($LASTEXITCODE -ne 0) { throw 'Worktree failed' }
+$oldSystem = $env:MSYSTEM
+try {
+    $env:MSYSTEM = 'CLANG64'
+    & 'H:\MSYS2\usr\bin\bash.exe' -lc "cd /h/$name && MSYS2_ROOT=/h/MSYS2 BB_DIAGNOSTICS=ON bash build.sh"
+    if ($LASTEXITCODE -ne 0) { throw "See $build\out\gpu-diagnostics-build.log" }
+} finally { $env:MSYSTEM = $oldSystem }
+$hash = (Get-FileHash -Algorithm SHA256 -LiteralPath "$build\out\DriveClubGame.diagnostics.exe").Hash
+python "$build\tools\track_import\run_world_star.py" --data-root $data --exe-sha256 $hash
 if ($LASTEXITCODE -ne 0) { throw 'Keep the printed experiment directory and error' }
 ```
 
-The [runner](../../tools/track_import/run_world_star.py) uses the same verified
-executable, prepared inputs, CLANG64 bin directory, 8056 MiB setting, chase
+The [runner](../../tools/track_import/run_world_star.py) verifies the player
+probe and frame-trigger build markers, records the fresh executable hash and
+checks both private copies against it. The earlier Ferrari executable stays
+pinned for the vehicle tests. The world test uses the original data directory's
+dcmod, prepared inputs, CLANG64 bin directory, 8056 MiB setting, chase
 camera, time trial, weather and per-process save clones as the earlier vehicle
 comparison. The Ferrari pack stays stock. Both drives use the same newly
-built graphics pack with own-car full detail and scenery level 2. It builds
-only the small settings helper. It checks the cached world against the archive
+built graphics pack with own-car full detail and scenery level 2. The runner builds
+the small settings helper. It checks the cached world against the archive
 and uses the two explicit read-only format providers under
 `work/visual-recovery` (`global.rpk` and `worlds/canada_common.rpk`).
 
@@ -42,11 +63,26 @@ The runner writes only to a fresh `work/world-star-*` experiment directory for
 its packs, graphics settings, runtime copies, private profiles and evidence.
 Launch normally without these mod directories to return to the previous setup.
 
+## What failed in the first Windows control
+
+At `d8d5093` the Windows hash keys needed forward slashes to match canonical
+app0 paths. With the local workaround the benchmark loaded Forward, opened
+standard and special pads and completed 1,800 frames at 60 fps. The FFB hook
+installed. Neither log contained TrackProbe output. The old enable message
+required entry from the expected caller, even on a release. No historical
+counter distinguishes missing calls, other callers or missing child activation.
+The control stopped with zero poses before scenery selection or editing.
+
+World-star now uses `BB_TRACK_PROBE=1` and `BB_TRACK_PROBE_SOURCE=player`.
+Check `control/telemetry.json` in the ZIP for the status, racing counter deltas
+and independent FFB coverage. A positive `ready` count means the player lookup
+supplied pointers. Only validated wheel samples qualify for placement.
+
 ## Why the control comes first
 
 The existing [track probe](external-track-runtime-probe.md) observes the four
-wheel points, wheel loads and available contact material fields at the game's
-FFB callback. The interpretation follows `runtime_mod_car_state` in
+wheel points, wheel loads and available contact material fields synchronously
+in the [local player path](lua.md) used by `dcmod.car()`. The interpretation follows `runtime_mod_car_state` in
 `src/runtime_pad.c`. A valid racing epoch supplies the wheel-centre path.
 Measured travel in XZ defines the star's horizontal axis perpendicular to
 travel. Y is up. Test positions are 65–230 m along this approach, 8 m to
