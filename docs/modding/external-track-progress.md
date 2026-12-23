@@ -1,6 +1,43 @@
 # External-track continuation: implementation and status
 
-## Current checkpoint — Forward crest, wire 628
+## Current checkpoint — Forward road support
+
+The Windows `9592f60` crest investigation passed. Preserve its eight-report
+archive (SHA256 `f192008c31c7f46e341fca55abf7eb03b9010afa910f0b250903573ed48af042`).
+The 32 × 5 m rise had 3.82 mm maximum sampled offline discrepancy. Of 149
+scenery draws, 132 fit both tile counts and zero distinct pairs passed the
+placement checks. Use the four measured ground draws for a Y-only trial.
+
+| Ground candidate | Referenced rows in first trial | Rows above stored Y | Worst sampled rise error |
+|---|---:|---:|---:|
+| Shape2117 | 48 | 1 | 24.95 mm |
+| 556 LOD1 | 70 | 2 | 26.29 mm |
+| 556 LOD2 | 51 | 0 | 37.84 mm |
+| 556 LOD3 | 41 | 5 | 57.74 mm |
+
+No reported range conflicts. All four draws reference scene 00149435813843cd
+and contiguous parts of position buffer 0003a8908986f62b. The LOD names do
+not prove the game selects these draws.
+
+The main-only Havok resource 000a8d7dfa09480a and patch-only 000a8fafc3a5c9e7
+differ in hash and length (1,727,073 vs 1,727,051 bytes). Each has 753 crest
+and 596 mixed-region float triplets, with 865 adjacent 12-byte spacings.
+Neither matched the prior wheel-face vertex anchors. Both contain strings
+including hkpMeshMaterial and hkpMoppBvTreeShape. Neither exposed a recognized
+packfile or TAG0 container. Separate road_data 003497e6c675af12 has 4 and
+6 triplets respectively. These are leads only. No shape registration,
+active provider or road contact owner is established.
+
+**Next step.** Use `tools/track_import/road_trial.py --data-root H:\DC-Track-Test`
+on the installation holding the original sign and crest archives. This runs
+offline only. Return the new `work/road-trial-*/evidence.zip` even if a gate
+stops. The earlier `inspect_crest.py` experiment is complete. Do not rerun it.
+The runner introduced after `e15d696` combines resource comparisons, bounded
+static tyre-field inspection and private four-draw visual staging. The last
+local checkpoint passed 201 Python tests, modkit and TrackProbe. Real road
+payloads and the prepared BBPROBE6 executable are absent from the cloud.
+
+## Verified regressions — Forward crest, wire 628
 
 The vehicle [star and rings](external-track-body-star.md) at `6ca8057` and
 the stationary [overhead W](external-track-world-star.md) at `d672fb1`
@@ -117,7 +154,7 @@ owner of a tyre query. The 149 larger draws were selected for storage,
 not ground placement. Seven of the largest eight are overhead wires and
 the remaining draw is near the local origin.
 
-### Current work — first graded road section, offline only
+### Completed Windows preflight — first graded road section, offline only
 
 Run `python tools/track_import/inspect_crest.py --data-root H:\DC-Track-Test`
 from this revision. Keep the original sign evidence under

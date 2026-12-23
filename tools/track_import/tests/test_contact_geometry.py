@@ -26,6 +26,13 @@ class GeometryTests(unittest.TestCase):
         pts = {o:p for _,o,p in road.coordinates(data)}
         return cg.compare_region(data,pts,[('W',self.wheel)],(self.pts,self.faces))
 
+    def test_zero_load_and_weight_are_not_support(self):
+        loaded = dict(self.wheel,contacts=[dict(kind=0,weight=1)])
+        report = dict(wire_wheels=[dict(loaded,load_N=0),loaded],
+                      sign_draws=[dict(target='Shape2117',sign=[
+                          dict(loaded,contacts=[dict(kind=0,weight=0)])])])
+        self.assertEqual(cg.wheel_groups(report,'crest'),[('W',loaded)])
+
     def test_strided_faces_edges_material_candidate_and_wheel_projection(self):
         result = self.compare()
         self.assertEqual(result['hits'],12)

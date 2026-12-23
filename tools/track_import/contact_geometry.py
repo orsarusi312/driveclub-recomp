@@ -25,7 +25,8 @@ def wheel_groups(report,region):
     sign = next(t['sign'] for t in report['sign_draws'] if t['target'].endswith(
         'Shape2115' if region=='mixed' else 'Shape2117'))
     return [(label,w) for label,rows in [('W',report['wire_wheels']),('sign',sign)]
-            for w in rows if w['sample'] in samples and w['load_N']>0]
+            for w in rows if w['sample'] in samples and w['load_N']>0
+            and any(t['weight']>0 for t in w['contacts'])]
 
 
 def face_tests(data,pts,wheels):
@@ -98,7 +99,8 @@ def compare_region(data,pts,wheels,draw):
                 n+=1
             runs[n]+=1
     ordered = b''.join(data[o:o+12] for o in offsets)
-    return dict(hits=len(pts),distinct=len(distinct),ordered_xyz_sha256=hashlib.sha256(ordered).hexdigest(),
+    return dict(hits=len(pts),distinct=len(distinct),loaded_reference_wheels=len(wheels),
+                ordered_xyz_sha256=hashlib.sha256(ordered).hexdigest(),
                 offset_range=[offsets[0],offsets[-1]] if offsets else [],
                 offset_deltas=Counter(b-a for a,b in zip(offsets,offsets[1:])).most_common(16),
                 contiguous_12_run_lengths=runs,nearest_visual_vertex_m=distribution(distances),

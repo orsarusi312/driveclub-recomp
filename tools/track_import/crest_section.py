@@ -36,12 +36,15 @@ def height(points,faces,p):
     return sum(hits)/len(hits)
 
 
-def rise(d):
-    return RISE*.5*(1+math.cos(math.pi*d/HALF))
+def rise(d,peak=RISE):
+    return peak*.5*(1+math.cos(math.pi*d/HALF))
 
 
-def build(root,samples,wheels,points,faces):
-    at = alignment(samples)
+def build(root,samples,wheels,points,faces,*,shift=0,peak=RISE):
+    require(shift in (0,-2,-4,-6) and peak in (.16,.14,.12,.10),'unsupported grade profile')
+    aligned = alignment(samples)
+    def at(d,lateral):
+        return aligned(d+shift,lateral)
     # A single lattice and origin prevent cracks between tiles. Adjacent halves
     # share the seam and its normals. The road shape follows the stored draw,
     # which may differ from physical grade. Do not extrapolate across holes.
@@ -52,10 +55,10 @@ def build(root,samples,wheels,points,faces):
             x,y,z = at(i/2,j*WIDTH/4)
             # Allow grade to vary along the 32 m strip. Only a search seed.
             try:
-                base[i,j] = height(points,faces,(x,y-.34+.04*i/2,z))
+                base[i,j] = height(points,faces,(x,y-.34+.04*(i/2+shift),z))
             except ValueError as exc:
                 raise ValueError(f'{exc} at station {i/2:+} m, lateral {j*WIDTH/4:+} m') from exc
-            grid[i,j] = (x,base[i,j]+rise(i/2),z)
+            grid[i,j] = (x,base[i,j]+rise(i/2,peak),z)
     origin = (grid[0,0][0],base[0,0],grid[0,0][2])
     tiles = []
     sizes = {}
@@ -115,6 +118,6 @@ def build(root,samples,wheels,points,faces):
             require(.18<p[1]-ground<.55,'wheel height outside measured corridor')
             deltas.append(dict(sample=w['sample'],wheel=w['wheel'],wheel_above_visual_m=p[1]-ground,
                                predicted_surface_delta_m=ray(p)-ground))
-        return dict(length_m=32,width_m=WIDTH,peak_added_m=RISE,origin=origin,tiles=sizes,
+        return dict(length_m=32,width_m=WIDTH,peak_added_m=peak,shift_m=shift,origin=origin,tiles=sizes,
                     max_lattice_error_m=max(errors),sign_wheel_replay=deltas,
                     native_collision_verified=False,native_visual_staged=False)
