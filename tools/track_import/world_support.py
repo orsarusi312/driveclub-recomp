@@ -123,7 +123,7 @@ def compare_heights(pack, rows, wheels):
                 visual_proximity_only=hits,transform_verified=False)
 
 
-def capacity(rows):
+def larger_slots(rows):
     """Larger static candidates under the same scene dependency, without ranking by name."""
     result = []
     for r in rows:
@@ -141,6 +141,11 @@ def capacity(rows):
             continue
         result.append({key:r[key] for key in ('target','vertices','triangles','vertex_bounds',
                                              'position_buffer','index_buffer','position_stride')})
+    return result
+
+
+def capacity(rows):
+    result = larger_slots(rows)
     return dict(same_scene_disjoint_larger=len(result),visibility_verified=False,
                 largest=sorted(result,key=lambda r:-r['triangles'])[:8])
 

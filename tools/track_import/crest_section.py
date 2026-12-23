@@ -51,7 +51,10 @@ def build(root,samples,wheels,points,faces):
         for j in range(-2,3):
             x,y,z = at(i/2,j*WIDTH/4)
             # Allow grade to vary along the 32 m strip. Only a search seed.
-            base[i,j] = height(points,faces,(x,y-.34+.04*i/2,z))
+            try:
+                base[i,j] = height(points,faces,(x,y-.34+.04*i/2,z))
+            except ValueError as exc:
+                raise ValueError(f'{exc} at station {i/2:+} m, lateral {j*WIDTH/4:+} m') from exc
             grid[i,j] = (x,base[i,j]+rise(i/2),z)
     origin = (grid[0,0][0],base[0,0],grid[0,0][2])
     tiles = []

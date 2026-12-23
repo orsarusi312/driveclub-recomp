@@ -6,6 +6,8 @@ import unittest
 
 sys.path.insert(0,str(Path(__file__).resolve().parents[1]))
 import crest_section as crest
+from inspect_crest import lift_trial, projections
+from unittest.mock import patch
 from track_package import TrackPackage
 from track_import import read_glb
 
@@ -53,6 +55,47 @@ class SectionTests(unittest.TestCase):
         with self.assertRaisesRegex(ValueError,'ground height'):
             crest.build(self.root,self.samples,self.wheels,layers,self.faces+[(4,6,5)])
         self.assertFalse(list(self.root.iterdir()))
+
+    def test_counts_do_not_guarantee_grade_or_exclusive_rows(self):
+        row = dict(target='slot',position_buffer='xyz')
+        points = dict(enumerate(self.points))
+        result = lift_trial(row,[row],points,self.faces,self.samples)
+        self.assertEqual(result['rows_in_footprint'],0)
+        self.assertAlmostEqual(result['max_resolved_error_m'],.16)
+        x,_,z = self.at(0)
+        points[4] = (x,60.72,z)
+        peer = dict(row,target='other',vertex_first=4,vertex_last=7)
+        result = lift_trial(row,[row,peer],points,[(0,2,4),(4,2,3),(4,3,1),(4,1,0)],self.samples)
+        self.assertEqual(result['rows_in_footprint'],1)
+        self.assertEqual(result['range_conflicts'],['other'])
+        self.assertEqual(result['unresolved'],0)
+
+    def test_w_reference_and_sign_contacts_stay_separate(self):
+        points = dict(enumerate(self.points))
+        rows,hits = [],[]
+        x,_,z = self.at(0)
+        w = [dict(wheel=i,sample=s,position=(x,61.06,z))
+             for s in (19,27,28) for i in range(4)]
+        for name in (crest.MIXED,crest.GROUND,*crest.LODS):
+            rows.append(dict(target=name,position_buffer='v',index_buffer='i',skinned=False,
+                             position_half_float=False,draw_table_found=True,local_resource_consumers=[],
+                             triangles=2,vertex_first=0,vertex_last=3,vertices=4,index_first=0,
+                             index_count=6,vertex_bounds=[],blockers=[]))
+            for wheel in w:
+                if (name==crest.MIXED)==(wheel['sample']==19):
+                    hits.append(dict(target=name,face=0,wheel_minus_visual_y=.34,
+                                     sample=wheel['sample'],wheel=wheel['wheel']))
+        reference = dict(wheels=w,visual_proximity_only=hits)
+        sign = dict(samples=self.samples,wheels=[dict(item,load_N=3400) for item in self.wheels],
+                    weighted_contacts=[])
+        with patch('inspect_crest.world_star.decode',return_value=(points,self.faces)):
+            anchors,draws,_ = projections(None,rows,reference,sign)
+            self.assertEqual(len(anchors[crest.GROUND]),2)
+            self.assertEqual(len(draws[1]['sign']),8)
+            self.assertEqual(draws[0]['sign'],[])
+            hits[0]['wheel_minus_visual_y']+=.01
+            with self.assertRaisesRegex(ValueError,'W grade'):
+                projections(None,rows,reference,sign)
 
     def test_wrong_course_or_wheel_elevation(self):
         with self.assertRaisesRegex(ValueError,'heading'):

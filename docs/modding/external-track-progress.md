@@ -117,6 +117,69 @@ owner of a tyre query. The 149 larger draws were selected for storage,
 not ground placement. Seven of the largest eight are overhead wires and
 the remaining draw is near the local origin.
 
+### Current work — first graded road section, offline only
+
+Run `python tools/track_import/inspect_crest.py --data-root H:\DC-Track-Test`
+from this revision. Keep the original sign evidence under
+`work/world-replay-*/evidence.zip`, the three stock inputs in
+`work/visual-recovery`, the verified dcmod executable, and the original pair
+launcher for its base/update paths. No runtime, user profile or cloned save
+is needed. Each invocation creates a new `work/crest-*` folder.
+
+* `wheel-surfaces.json` rechecks the W face numbers and heights from the
+  stock pack, then projects the independent sign wheel observations at
+  their **own** coordinates. Sample 19 wheel 1 differs by 4.88 m between
+  drives. Neither timestamps nor sample indices establish identical ground.
+  The stored frame remains a hypothesis outside the verified wire draw.
+* `section/crest.json` is a private v2 package, with two 16 m visual tiles
+  (165 vertices, 256 triangles each) and two separate collider tiles
+  (85 vertices, 128 triangles each). The axis comes from sign samples 27–28,
+  centred at X=1475.32132, Z=797.89863. Each of 325 lattice points uses
+  stored Shape2117 triangle height. Missing or conflicting layers stop the
+  build. The profile adds 0.08 × (1 + cos(πd/16)) metres for signed distance
+  d between −16 and +16 m. Its end slopes are zero relative to the base
+  grade. Width is 5 m. Open side edges still need shoulder transitions.
+  The offline spawn and friction are authoring parameters only.
+* `rise.json` records lattice error and predicted surface-height differences
+  at eight loaded wheel coordinates. The checker reads the GLBs back, checks
+  normals, clearance and support, and limits the offline collider's sampled
+  deviation to 15 mm. No prediction here is a measured vehicle response.
+* `capacity.json` retains all 149 scenery entries. Two separate slots must
+  pass the count, centroid-split parity, patch and stored XYZ bounds tests.
+  Even then, scene transforms, exact writable ranges, material, streaming
+  and culling would need confirmation. Never treat multiple LODs as
+  consecutive track segments. The road family is evaluated separately.
+  For each of the four crest draws an in-memory lift trial tests the existing
+  vertex density against the analytic rise at 51 locations and reports peer
+  conflicts and rows above stock bounds. No allocations are written.
+  With a synthetic 4% grade at the measured alignment, the eight available
+  largest entries fit by counts but none contains a tile. The full stock
+  result requires the local pack.
+* `delta.json`, `world.json`, `patch.json` and `level.json` inspect only the
+  two circuit Havok resources identified by the dependency difference,
+  three solids (including notground3 as a comparison) and level road data.
+  Little-endian binary packfiles are checked for section and finish records.
+  A global pointer can target a finished shape exactly, while the preceding
+  finish record at its source is only context. Class strings alone are
+  weaker. Float32 triplets in the two measured regions are compared with
+  vertices of the wheel-projected faces. Even three matching coordinates
+  do not prove an index triple, loaded object, transform or tyre query.
+  A miss leaves compressed, local, procedural and alternate layouts open.
+  Only the JSON reports go to `evidence.zip`. On failure keep that ZIP,
+  including `failure.json`. Do not distribute extracted resources or tiles.
+
+**Decision before driving.** First establish which provider supplies a road
+surface, the mapping to native shape/triangle and surface material, and how
+its acceleration structure is built. Never change vertices behind a stale
+BVH. If the data is opaque, the available engine-side alternative is to
+observe the guest query producing the wheel surface pointers and weights
+upstream of tyre update +0x7c5a40. The runtime exposes downstream telemetry,
+not the original engine's road registration API. Altering FFB, grip fields
+or the displayed pose cannot validate road support. A later physical A/B
+needs matching XZ paths, enough samples over the rise, sustained wheel
+loads and a repeatable height change relative to stock, with donor support
+excluded. Check body clearance and visual placement separately.
+
 ## Historical implementation notes
 
 This continues `ca8f4cd` on `feat/external-track-foundation`, retaining its modkit
