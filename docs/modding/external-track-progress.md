@@ -1,5 +1,26 @@
 # External-track continuation: implementation and status
 
+## Forward crest follow-up — Windows archive from 515fd30
+
+Preserve evidence SHA256 `a1290597907a50d614ccf767fbacefff0c9d0ac688f396286180189a32f93854`.
+Both manual runs exited 0. No matched frames or same-wheel pairs qualified.
+The Capstone self-test passed and the guarded 128 KiB tyre window skipped zero bytes.
+
+* At 0x8007cc380 and 0x8007cc820 the six explicit assignments to +2e0 through
+  +300 clear the pointers and weights. At 0x8007c5a40 the pointer reads and
+  weight multiplies are consistent with downstream surface blending. At
+  0x8007b8360 and 0x8007b7740 aligned vector stores span the offsets.
+  Capstone 5.0.6 can mislabel these loads/stores. Object identity, the producer
+  of positive contacts, the query and the support height remain unknown.
+* Both legacy streams stopped after reading version 4 at offset 34.
+  For v4, read the pooled SDK string before metadata, respect columnar
+  struct members, integer prefixes and packed vector component counts.
+  Format references are MeitouClient `docs/formats/havok-tagfile.md` and
+  py-creation-lib `native/havok/src/hkx/tagfile2014.rs`. Tests exercise synthetic
+  streams. Require a complete walk and inspect trailing bytes, actual object
+  links, subpart sizes, coordinate array starts and separate index coverage
+  in both pinned resources. Even a valid serialized path cannot identify
+  runtime registration. Keep physics data unchanged.
 ## Current checkpoint — Forward road, stock versus visual rise
 
 The Windows offline trial at `36d1c73` passed. Preserve

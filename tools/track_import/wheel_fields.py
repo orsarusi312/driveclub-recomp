@@ -41,12 +41,14 @@ def sites(code,start,decoder):
                           'read' if op.access & cs.CS_AC_READ else 'unknown')
                 # Capstone 5.0.6 labels the memory destination of 0F 11
                 # MOVUPS as read. Intel operand order is explicit here.
-                if ins.mnemonic in ('movups','vmovups','movupd','vmovupd'):
+                if ins.mnemonic.lstrip('v') in ('movups','movupd','movaps','movapd','movdqu','movdqa'):
                     access = 'write' if index==0 else 'read'
                 if access=='write' and base not in context:
                     context[base] = list(recent)
+                zero = (access=='write' and ins.mnemonic=='mov' and len(ins.operands)==2
+                        and ins.operands[1].type==cs.x86.X86_OP_IMM and ins.operands[1].imm==0)
                 fields[base].append(dict(site=hex(ins.address),offset=hex(op.mem.disp),
-                    size=op.size,access=access,instruction=ins.mnemonic+' '+ins.op_str))
+                    size=op.size,access=access,immediate_zero=zero,index=ins.reg_name(op.mem.index),instruction=ins.mnemonic+' '+ins.op_str))
             recent.append(dict(site=hex(ins.address),instruction=ins.mnemonic+' '+ins.op_str))
         for base,uses in fields.items():
             ptr = [u for u in uses if int(u['offset'],16)<0x2f8]
@@ -55,8 +57,15 @@ def sites(code,start,decoder):
             if not (ptr and wt) and start+offset!=TYRE:
                 continue
             stores = [u for u in uses if u['access']=='write']
+            # Whole-vector stores can cover both ranges in one instruction.
+            # Neither these nor explicit clears identify a contact producer.
+            nonzero = [u for u in stores if not u['immediate_zero']]
+            scalar_pair = (any(u in ptr and u['size']==8 for u in nonzero) and
+                           any(u in wt and u['size']==4 for u in nonzero))
             first = int((stores or uses)[0]['site'],16)
             results.append(dict(entry_candidate=hex(start+offset),base=base,
+                        only_immediate_clears=bool(stores and not nonzero),
+                        possible_scalar_pair=scalar_pair,
                         both_stored=any(u in stores for u in ptr) and any(u in stores for u in wt),
                         before_first_store=context.get(base,[]),
                         preceding_calls=[c for c in calls if int(c['site'],16)<first][-4:],

@@ -43,3 +43,13 @@ class Tests(unittest.TestCase):
         self.assertLessEqual(len(parts[0][1]),500)
         self.assertGreater(parts[1][0],500)
         self.assertEqual(sum(len(code) for at,code in parts)+sum(n for at,n in skipped),1100)
+
+    def test_immediate_clear_and_aligned_bulk_store_are_not_scalar_pairs(self):
+        clear, = self.decode('48c783e002000000000000 c783f802000000000000 c3')
+        self.assertTrue(clear['only_immediate_clears'])
+        self.assertFalse(clear['possible_scalar_pair'])
+        store, = self.decode('c5f82983f0020000 c3')
+        self.assertTrue(store['both_stored'])
+        self.assertFalse(store['possible_scalar_pair'])
+        load, = self.decode('c5f82883f0020000 c3')
+        self.assertFalse(load['both_stored'])

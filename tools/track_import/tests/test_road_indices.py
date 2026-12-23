@@ -79,3 +79,26 @@ class TagsTest(unittest.TestCase):
         self.assertEqual(lead['origin_lead'],'metric-run')
         self.assertEqual(lead['grade_faces'],18)
         self.assertEqual(lead['coverage']['best_component_points'],1)
+
+    def test_v4_sdk_columnar_subparts_and_packed_vec3(self):
+        prefix = (bytes(24)+MAGIC+number(1)+number(4)+name('hk_2014.2.0-r1')
+                  +schema('Subpart','numVertices',2)
+                  +number(2)+name('hkpExtendedMeshShape')+bytes(2)+number(2)
+                  +name('parts')+number(25)+number(-3)
+                  +name('vertices')+number(20)
+                  +number(4)+number(2)+b'\x03'+number(2)+b'\x01'+number(4)
+                  +number(12)+number(4)+number(16))
+        start = len(prefix)+1
+        pts = {start+12*i:(10.,11.,12.) for i in range(16)}
+        data = prefix+number(3)+struct.pack('<3f',10.,11.,12.)*16+number(7)
+        reader = Tags(data,pts)
+        report = reader.parse()
+        self.assertTrue(report['complete'],report)
+        self.assertEqual(report['subpart_fields'][0]['first'],[12,4])
+        self.assertEqual(report['arrays'][0]['coordinate_starts'],16)
+        self.assertEqual(idx.array_leads(data,reader,pts)[0],(start,'tag-xyz',set(range(16))))
+        for bad in (prefix+number(5)+data[start:],data[:34]+number(-2),data[:-2],
+                    prefix[:-4]+number(3)+prefix[-3:]+data[start-1:]):
+            result = Tags(bad,[]).parse()
+            self.assertFalse(result['complete'])
+            self.assertNotIn('mesh_links',result)

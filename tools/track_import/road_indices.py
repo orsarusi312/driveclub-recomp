@@ -55,9 +55,12 @@ def array_leads(data,reader,pts):
     Neither that boundary nor a tag field establishes the indexing convention.
     """
     bases = {}
+    limits = {}
     for field in reader.arrays:
-        if field['kind'] in (1,3) and field['coordinate_starts']>=16:
-            bases[field['start']] = 'tag-array'
+        xyz = field['kind']==4 and field.get('components')==3
+        if (xyz or field['kind'] in (1,3)) and field['coordinate_starts']>=16:
+            bases[field['start']] = 'tag-xyz' if xyz else 'tag-array'
+            limits[field['start']] = field['end']
     for start in sorted(pts):
         if start-12 in pts or not all(start+12*i in pts for i in range(16)):
             continue
@@ -72,7 +75,7 @@ def array_leads(data,reader,pts):
         bases.setdefault(first,'metric-run')
     candidates = []
     for base,source in bases.items():
-        rows = {(o-base)//12 for o in pts if o>=base and (o-base)%12==0}
+        rows = {(o-base)//12 for o in pts if base<=o<=limits.get(base,len(data))-12 and (o-base)%12==0}
         if len(rows)>=16:
             candidates.append((base,source,rows))
     return sorted(candidates,key=lambda b:-len(b[2]))[:3]
@@ -190,6 +193,9 @@ def analyze(data,draws,prior,samples):
         groups[region][off] = p
     reader = road_tags.Tags(data, [o for group in groups.values() for o in group])
     tags = reader.parse()
+    if not tags['complete']:
+        reader.arrays.clear()
+        reader.integers.clear()
     probes = [(d,p) for d,p in cg.corridor(samples,draws['crest']) if abs(d+4)<=16]
     # Use the mixed transition as an independent vertex-alignment test, not
     # as another search for a crest. Never infer an array from a type string.
