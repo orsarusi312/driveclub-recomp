@@ -24,17 +24,23 @@ They do not establish a general scene transform.
 The previous diamond's material hints were road line paint. This is a lead
 about inherited shading, not a diagnosis of its missing pixels.
 
-### Pending Windows check — new stationary topology
+### Verified Windows regression — original stationary topology
 
-Run `replay_world_star.py --sign` with the same data root, control and
-diagnostics executable as the W. Do not include `--wire`. No rebuild or
-control drive is required. The new stock-derived pack should show **TC2000**
-between slashes, with three real openings through the zeros. Approach under
-the overhead lines in chase view and look back after passing. Check the
-letters against landmarks and the exact new draw signature. The rear reads
-in reverse. Return `evidence.zip` and `comparison.zip` even on a gate failure.
-The previous W folder is located by evidence hash for the preview comparison.
-Only the independent sign run can establish fixed-world custom topology.
+At `fd216eda8d653616597fbdcb0e9433fb97fcc18e` the GLB **TC2000**
+rendered between slashes on the same native wire draw. The comparison ZIP
+holds 17 W and 18 sign previews. All 18 sign filenames and trigger poses
+match the recorded requests. Downsampling the four full-size captures
+reproduces the decoded preview pixels. Compare the approach at 11.267 s,
+overhead at 12.267 s and reversed lettering at 15.335 s. Keep the existing
+Windows folders. No new control or sign drive is needed.
+
+| Sign baseline | Evidence |
+|---|---|
+| Evidence ZIP SHA256 | `42946deb781a28918592083b330538a864bc6340b06b18f15f9fec6895a9545a` |
+| Comparison ZIP SHA256 | `c54b663b288be18f43f09eea18cab768a716450fe0370f84b71619e784e1c383` |
+| Staged RPK SHA256 | `4879cb51b79e9c043eaaf828d9495d2e07a35c49546c2c45d973797e8c5f5096` |
+| Direct draw | Exact lane 0, attempt 2/4096, serial 2632068, delta 0, 666 indices, stride 12, base vertex 0, same shader pair as W |
+| Passage | Exit 0. Samples 28–29 cross X=1468 at 575.70 m, mean wheel Y=61.3203, Z=800.3408. The crossing helper retains the historical wire_w label. Use preparation.aim.shape for the staged geometry. |
 
 The generated TC2000.glb and a supplied `--world-glb FILE` go through the
 same loader. Use one static, joined, triangulated mesh with transforms baked,
@@ -91,14 +97,25 @@ small resource per pack during inspection. The shared ZIP excludes these
 files. Missing providers and inspection errors limit conclusions. No physics
 bytes are edited.
 
-**Next decision.** After the sign run, verify the changed position and index
-prefixes, compare both views with the W, then inspect the level road resources
-and scene-to-binding/Havok edges near the mixed-surface sample. Before a
-physical ramp test, establish a loaded collision owner and the local-to-world
-mapping, and distinguish a road-specific surface query from a scenery rigid
-body. Use a short measured section with an unchanged reference drive. Require
-repeatable changes in loaded wheel heights and contact properties, independent
-of the visual mesh, before treating it as native road support.
+### Road evidence and next decision
+
+Sign telemetry has 256 weighted kind-0 contacts. The 12 wheels in
+`support.json` are from the **W reference**. All eight at samples 27–28
+project onto slot 1 of polySurfaceShape2117 and three polySurface556 LOD
+candidates. Wheel Y minus Shape2117 Y spans 0.3281–0.3664 m. All four at
+sample 19 project onto Shape2115 and three 554 LOD candidates, including
+the gravel observation. Wheel centres are above the surface. Proximity
+alone cannot distinguish the active LOD or explain surface selection.
+
+The world references 33 local and 29 common Havok resources. The patch
+world references 32 of the 33, 29 common and one patch Havok resource,
+`000a8fafc3a5c9e7`, named for the circuit. Check the set difference against
+the patch and the distinct level road data `003497e6c675af12`. The main
+scene and notground3 point to separate solids resources. The 130 main
+binding edges lead to hierarchies. None of these edges identifies the
+owner of a tyre query. The 149 larger draws were selected for storage,
+not ground placement. Seven of the largest eight are overhead wires and
+the remaining draw is near the local origin.
 
 ## Historical implementation notes
 
