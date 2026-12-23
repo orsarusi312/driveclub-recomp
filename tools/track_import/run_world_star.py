@@ -304,13 +304,14 @@ def prepare(root,control,marker,baseline,files,base,scan,verify,choose,*,stage=w
               'shared_buffer_slots','shared_index_buffer_slots','blockers','relocation_buffers'):
         require(row[k] == after[k], f'unexpected change in {k}')
     require(world.decode(marker,after)==expected,'native geometry readback mismatch')
-    if aim.get('shape')=='wire_w':
+    if aim.get('shape') in ('wire_w','wire_glb'):
         # Signature comes from the verified staged draw, never the source pack.
         sig = after['draw_probe_signature']
         stock_fields = row['draw_probe_signature'].split(':')
         fields = sig.split(':')
-        require(fields[:6]==stock_fields[:6] and fields[6]!=stock_fields[6] and fields[7]==stock_fields[7],
-                'expected a new position prefix and unchanged indices')
+        require(fields[:6]==stock_fields[:6] and fields[6]!=stock_fields[6] and
+                (fields[7]!=stock_fields[7])==(aim['shape']=='wire_glb'),
+                'staged position or index prefix did not agree with the selected edit')
         aim['signature'] = sig
     marker_hash = digest(marker)
     require(marker_hash != files[PACK] == digest(control) and all(digest(base/p)==h for p,h in files.items()),

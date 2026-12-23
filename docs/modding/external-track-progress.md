@@ -1,5 +1,62 @@
 # External-track continuation: implementation and status
 
+## Current checkpoint — Forward crest, wire 628
+
+The vehicle [star and rings](external-track-body-star.md) at `6ca8057` and
+the stationary [overhead W](external-track-world-star.md) at `d672fb1`
+are separate Windows gameplay regressions. Retain both experiments unchanged.
+The W run modified XYZ only. The 17 previews show the approach, overhead
+crossing and rear view (including 14.290 s). All four full-size captures
+regenerate their corresponding previews exactly. The car crossed X=1468 at
+571.02 m travelled, wheel centre Y=61.2862, Z=801.7883. The measured player
+positions and the visible W support the stored XYZ placement for this span.
+They do not establish a general scene transform.
+
+| W baseline | Evidence |
+|---|---|
+| Evidence ZIP SHA256 | `1aad1ba8bc994da619accfd369937a63ad9dc1e33ad8fc10a321c908d7c0e762` |
+| Comparison ZIP SHA256 | `2ea64c99dbe833efb278301364ccaabbec9346f72888f2e96c73e7cf3254dd26` |
+| Staged RPK SHA256 | `d7ab44a093dc40fbcef9dbfd565bea510cdf647a82d5ea6bcb71ce68ffb37216` |
+| Direct draw | Lane 0, attempt 2, serial 1962412, exact delta 0, 666 indices, stride 12, base vertex 0, VS 9b745920, PS 1518cb56 |
+| Slot | `000824a03d712ed9_0_wirePoly628Shape`, rows 7866–8017 in `0003bf1dbfe31c28`, 222 triangles in `000463610eb30ccd` |
+| Local evidence | Scene dependency `00143af50f47b66c`, four telegraphwires material hints. No duplicate geometry IDs in the checked update layer. |
+
+The previous diamond's material hints were road line paint. This is a lead
+about inherited shading, not a diagnosis of its missing pixels.
+
+### Pending Windows check — new stationary topology
+
+Run `replay_world_star.py --sign` with the same data root, control and
+diagnostics executable as the W. Do not include `--wire`. No rebuild or
+control drive is required. The new stock-derived pack should show **TC2000**
+between slashes, with three real openings through the zeros. Approach under
+the overhead lines in chase view and look back after passing. Check the
+letters against landmarks and the exact new draw signature. The rear reads
+in reverse. Return `evidence.zip` and `comparison.zip` even on a gate failure.
+The previous W folder is located by evidence hash for the preview comparison.
+Only the independent sign run can establish fixed-world custom topology.
+
+The generated TC2000.glb and a supplied `--world-glb FILE` go through the
+same loader. Use one static, joined, triangulated mesh with transforms baked,
+GLB 2, metres, Y up, centred at the origin with front +Z. Export normals and
+optionally UV0, no extensions. The existing Blender bridge can flatten a
+hierarchy before this step. The strict envelope is ±9.6, ±1.25, ±0.45 m.
+The mapping is (1468+z, 70.2+y, 804.5−x). Positive local X follows the right
+side of the westbound car. Do not auto-scale or reuse these offsets for a
+different object. Normals and UVs are validated on input. The native wire
+shader, attribute data, draw counts and allocations stay unchanged.
+
+For V referenced GLB vertices and F faces, F must be even, F ≤ 222, and
+V+(222−F)/2 ≤ 152. The bridge subdivides the largest triangles at their
+centroids and splits coincident seam rows to fill the native range without
+dummy faces. Vertices split at export count individually. The supplied sign
+starts at 120 rows and 220 triangles. Gates include nondegenerate float32
+triangles, no duplicate faces, exclusive storage, unchanged mesh records,
+full pack byte comparison outside edits and independent geometry readback.
+A failure stops before launch. No automatic donor substitution.
+
+## Historical implementation notes
+
 This continues `ca8f4cd` on `feat/external-track-foundation`, retaining its modkit
 base and original asset. No original dump, prepared game executable or KN5 was
 present in the workspace. **The flat loop is still not driveable in DriveClub.**

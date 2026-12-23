@@ -11,6 +11,7 @@ import zlib
 from prepare_resource_trace import digest
 from track_import import require
 
+WIRE_SHA = '1aad1ba8bc994da619accfd369937a63ad9dc1e33ad8fc10a321c908d7c0e762'
 DIAMOND_SHA = '0a91c5057e03ee5c1dc688430a7dd5fe025f285394383c8e252aa347a8cd632d'
 
 
@@ -68,7 +69,9 @@ def frames(folder, data, label, output, source=None):
     return result
 
 
-def comparison(root):
+def comparison(root, *, sign=False):
+    before,after = ('wire','sign') if sign else ('diamond','wire')
+    baseline = WIRE_SHA if sign else DIAMOND_SHA
     path = root/'comparison.zip'
     with zipfile.ZipFile(path,'x') as out:
         current = []
@@ -78,7 +81,7 @@ def comparison(root):
         old = []
         for folder in root.parent.glob('world-replay-*'):
             archive = folder/'evidence.zip'
-            if folder==root or not archive.is_file() or digest(archive)!=DIAMOND_SHA:
+            if folder==root or not archive.is_file() or digest(archive)!=baseline:
                 continue
             with zipfile.ZipFile(archive) as prior:
                 data = json.loads(prior.read('marker/approach.json'))
@@ -95,17 +98,18 @@ def comparison(root):
                                    for m in source.infolist()}
                         if all(n in members and members[n].file_size==len(b) and source.read(members[n])==b
                                for n,b in checks.items()):
-                            old = frames(folder,data,'diamond',out,source)
+                            old = frames(folder,data,before,out,source)
                             break
                 except (OSError,ValueError,zipfile.BadZipFile,RuntimeError,zlib.error):
                     continue
             if not old:
-                old = frames(folder,data,'diamond',out)
+                old = frames(folder,data,before,out)
             break
         for f in current:
             if old:
                 distance,name = min((math.dist(f['trigger_xyz'],p['trigger_xyz']),p['name']) for p in old)
-                f.update(nearest_diamond_trigger=name,trigger_separation_m=distance)
-        out.writestr('comparison.json',json.dumps(dict(wire=current,diamond=old,
+                f['nearest_'+before+'_trigger'] = name
+                f['trigger_separation_m'] = distance
+        out.writestr('comparison.json',json.dumps(dict({after:current,before:old},
                      poses_are_trigger_estimates=True,visual_confirmation=False),indent=2))
     print(f'Frame previews: {path}',flush=True)

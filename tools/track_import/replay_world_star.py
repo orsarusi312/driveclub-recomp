@@ -15,6 +15,7 @@ import run_world_star as runner
 import run_vehicle_marker as vehicle
 import world_replay
 import world_wire
+import world_sign
 from prepare_resource_trace import digest
 from track_import import require
 from vehicle_body_lift import dc
@@ -33,7 +34,7 @@ def recorded(path):
     return run,approach,previous
 
 
-def replay(root, data_root, evidence, marker_exe=None, *, wire=False):
+def replay(root, data_root, evidence, marker_exe=None, *, wire=False, sign=False, glb=None):
     run,approach,previous = recorded(evidence)
     samples = approach['samples']
     contacts = world_replay.contact_summary(approach)
@@ -54,9 +55,16 @@ def replay(root, data_root, evidence, marker_exe=None, *, wire=False):
     commit = subprocess.check_output(['git','rev-parse','HEAD'],cwd=repo,text=True).strip()
     write_json(root/'run.json',dict(run,commit=commit,control_reused=True,marker_requested=bool(marker_exe)))
     marker = root/'marker/mods'/PACK
+    wire = wire or sign or glb is not None
     if wire or marker_exe:
         inputs = vehicle.read_inputs(data_root/'work'/vehicle.PAIR/'launch.cmd')
-    if wire:
+    if sign or glb is not None:
+        model = world_sign.load(root,glb)
+        choose = partial(world_sign.choose,cmd=cmd,inputs=inputs,model=model)
+        row,aim,expected = runner.prepare(root,source,marker,samples,files,base,scan,verify,choose,
+                                          stage=partial(world_sign.stage,model=model))
+        shape = 'TC2000 lettering overhead' if sign else 'your custom GLB overhead'
+    elif wire:
         choose = partial(world_wire.choose,cmd=cmd,inputs=inputs)
         row,aim,expected = runner.prepare(root,source,marker,samples,files,base,scan,verify,choose,
                                           stage=world_wire.stage)
@@ -101,7 +109,10 @@ def replay(root, data_root, evidence, marker_exe=None, *, wire=False):
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument('--data-root',type=Path,required=True)
-    parser.add_argument('--wire',action='store_true',help='bend only the existing wire 628 XYZ rows')
+    mode = parser.add_mutually_exclusive_group()
+    mode.add_argument('--sign',action='store_true',help='install the original TC2000 sign on wire 628')
+    mode.add_argument('--world-glb',type=Path,help='local Y-up metres, +Z front, centred at origin')
+    mode.add_argument('--wire',action='store_true',help='bend only the existing wire 628 XYZ rows')
     parser.add_argument('--control',type=Path,required=True,help='original evidence.zip')
     parser.add_argument('--launch-marker',type=Path,metavar='EXE',help='opt in to one verified marker drive')
     opts = parser.parse_args()
@@ -109,15 +120,15 @@ def main():
     root = Path(tempfile.mkdtemp(prefix='world-replay-',dir=data/'work'))
     print(f'Experiment directory: {root}',flush=True)
     try:
-        replay(root,data,opts.control.resolve(),opts.launch_marker,wire=opts.wire)
+        replay(root,data,opts.control.resolve(),opts.launch_marker,wire=opts.wire,sign=opts.sign,glb=opts.world_glb)
     except (ValueError,KeyError,OSError,subprocess.SubprocessError) as error:
         write_json(root/'failure.json',dict(error=str(error)[:1024]))
         sys.exit(f'Replay stopped: {error}')
     finally:
         runner.bundle(root)
-        if opts.wire:
+        if opts.wire or opts.sign or opts.world_glb:
             from world_frames import comparison
-            comparison(root)
+            comparison(root,sign=not opts.wire)
 
 
 if __name__=='__main__':

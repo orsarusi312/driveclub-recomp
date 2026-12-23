@@ -127,10 +127,10 @@ def validate(row, peers, vertices):
                     'shared wire XYZ rows with '+p['target'])
 
 
-def choose(pack, rows, samples, report, *, cmd, inputs):
+def choose(pack, rows, samples, report, *, cmd, inputs, topology=None):
     by_name = {r['target']:r for r in rows}
     row = by_name[TARGET]
-    audit = dict(target=TARGET,topology_changed=False,transform_verified=False,draw_verified=False,
+    audit = dict(target=TARGET,topology_changed=topology is not None,transform_verified=False,draw_verified=False,
                  context={},world_scene_reference_counts={})
     for scene in (SCENE,'00149435813843cd'):
         audit['world_scene_reference_counts'][scene] = sum(
@@ -167,10 +167,14 @@ def choose(pack, rows, samples, report, *, cmd, inputs):
     require(not patch.intersection({row['mesh_resource'],POSITION,row['index_buffer']}),
             'competing wire geometry provider in patch')
     try:
-        moved,stats = bend(points,faces,audit)
+        if topology is None:
+            moved,stats = bend(points,faces,audit)
+            audit.update(stats)
+        else:
+            moved = points
+            audit.update(topology,index_first=row['index_first'],index_count=row['index_count'])
         validate(row,rows,moved)
         aim = crossing(samples)
-        audit.update(stats)
     finally:
         world.write_json(report,audit)
     return row,aim,sorted(moved),[]
