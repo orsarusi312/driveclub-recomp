@@ -1,0 +1,311 @@
+#!/usr/bin/env python3
+# SPDX-License-Identifier: GPL-2.0-or-later
+"""Forward grade: inspect the two original resources and compare stock and visual-only passes."""
+import argparse
+import hashlib
+from functools import partial
+import json
+import math
+from pathlib import Path
+import shutil
+import statistics
+import subprocess
+import sys
+import tempfile
+import zipfile
+
+import crest_section as crest
+import inspect_crest
+import replay_world_star
+import road_indices
+import road_resources
+import road_trial
+import run_vehicle_marker as vehicle
+import run_world_star as runner
+import wheel_fields
+import world_frames
+import world_replay
+import world_star as world
+from prepare_resource_trace import digest
+from track_import import require
+from vehicle_body_lift import dc
+from world_star import PACK, write_json
+
+TRIAL_SHA = '1ccb84392090434ec32bccde0c85dcb03fd5b77fabd3c65bda43de1a4a3318e6'
+LABELS = ('stock','visual')
+
+
+def reference(path):
+    require(digest(path)==TRIAL_SHA,'road-trial archive differs')
+    with zipfile.ZipFile(path) as z:
+        return tuple(json.loads(z.read(k+'.json')) for k in
+                     ('run','lift','wheel-reference','world','patch'))
+
+
+def project(origin,at,p):
+    x,_,z = at(-3)
+    a,b = x-origin[0],z-origin[2]
+    dx,dz = p[0]-origin[0],p[2]-origin[2]
+    return dx*a+dz*b,dx*b-dz*a
+
+
+def measure(data,origin,at,stock,visual):
+    """Compare each observed wheel to both grades at its own XZ, without interpolation."""
+    samples = data['samples']
+    wheel = {(w['sample'],w['wheel']):w for w in data['wheels']}
+    weighted = {(w['sample'],w['wheel']) for w in data['weighted_contacts'] if w['weight']>0}
+    require(len(wheel)==len(data['wheels']),'duplicate wheel observation')
+    values = []
+    for a,s,b in zip(samples,samples[1:],samples[2:]):
+        d,l = project(origin,at,s['center'])
+        if abs(d)>28 or abs(l)>4:
+            continue
+        require(a['epoch']==s['epoch']==b['epoch'] and a['sample']+1==s['sample']==b['sample']-1
+                and 0<s['us']-a['us']<1000000 and 0<b['us']-s['us']<1000000,
+                'discontinuous approach near crest')
+        da = project(origin,at,a['center'])[0]
+        db = project(origin,at,b['center'])[0]
+        if not da<d<db:
+            continue
+        speed = (db-da)*1e6/(b['us']-a['us'])
+        for i in range(4):
+            key = (s['sample'],i)
+            if key not in wheel or key not in weighted or wheel[key]['load_N']<=0:
+                continue
+            p = wheel[key]['position']
+            along,side = project(origin,at,p)
+            if abs(along)>26 or abs(side)>2.5:
+                continue
+            try:
+                y0,y1 = crest.height(*stock,p),crest.height(*visual,p)
+            except ValueError:
+                continue
+            values.append(dict(sample=s['sample'],wheel=i,station_m=along,lateral_m=side,
+                heading=s['heading_rad'],along_mps=speed,load_N=wheel[key]['load_N'],
+                wheel_y_m=p[1],above_stock_m=p[1]-y0,above_visual_m=p[1]-y1,
+                planned_delta_m=y1-y0))
+    return values
+
+
+def pairing(before,after):
+    """One-to-one, pose-gated comparisons. No claim of support or registration."""
+    pairs = []
+    used = set()
+    for v in after:
+        available = []
+        for k,s in enumerate(before):
+            if k in used or s['wheel']!=v['wheel']:
+                continue
+            ds = abs(s['station_m']-v['station_m'])
+            dl = abs(s['lateral_m']-v['lateral_m'])
+            if (ds<=4 and dl<=.6 and abs(s['along_mps']-v['along_mps'])<=3 and
+                    abs(math.remainder(s['heading']-v['heading'],math.tau))<=.08 and
+                    min(s['along_mps'],v['along_mps'])>=5):
+                available.append((ds+3*dl,k))
+        if not available:
+            continue
+        _,k = min(available)
+        used.add(k)
+        s = before[k]
+        pairs.append(dict(stock=s,visual=v,delta_load_N=v['load_N']-s['load_N'],
+                          wheel_delta_grade_corrected_m=v['above_stock_m']-s['above_stock_m']))
+    center = [r for r in pairs if min(r[k]['planned_delta_m'] for k in LABELS)>=.08]
+    enough = {r['stock']['wheel'] for r in center}==set(range(4))
+    baseline = {}
+    for key,sign in (('before',-1),('after',1)):
+        values = [r['wheel_delta_grade_corrected_m'] for r in pairs
+                  if all(sign*r[k]['station_m']>=16 and abs(r[k]['planned_delta_m'])<=.01
+                         for k in LABELS)]
+        baseline[key] = dict(pairs=len(values),median_m=statistics.median(values) if values else None)
+    return dict(pairs=pairs,matched_high_rise_pairs=len(center),outside_rise=baseline,
+          coverage='paired' if enough else 'insufficient',native_collision_verified=False,
+          median_wheel_delta_grade_corrected_m=statistics.median(
+              r['wheel_delta_grade_corrected_m'] for r in center) if enough else None,
+          caution='Wheel positions and loads only. No independent chassis, suspension or hit measurement.')
+
+
+def road_frames(data,origin,at):
+    poses = {s['sample']:s for s in data['samples']}
+    items = []
+    for r in data['requests']:
+        if 'image' in r:
+            s = poses[r['sample']]
+            d,l = project(origin,at,s['center'])
+            items.append(dict(name=r['image'],station=d,side=l,heading=s['heading_rad']))
+    return items
+
+
+def nearest_frames(frames):
+    options = []
+    for s in frames['stock']:
+        for v in frames['visual']:
+            d,l = abs(v['station']-s['station']),abs(v['side']-s['side'])
+            h = abs(math.remainder(v['heading']-s['heading'],math.tau))
+            if d<=7 and l<=1 and h<=.12:
+                options.append((d+4*l+10*h,s,v))
+    result = []
+    for target in (-20,-38,-60,0):
+        choices = [p for p in options if all(abs(x['station']-target)<=13 for x in p[1:])]
+        if choices:
+            _,s,v = min(choices,key=lambda p:p[0]+.25*abs(p[1]['station']-target))
+            result.append(dict(stock=s,visual=v))
+            options = [p for p in options if p[1]!=s and p[2]!=v]
+    return result
+
+
+def archive(root):
+    """Only runner reports, selected log lines, previews and two full-size frame pairs."""
+    frames = {}
+    with zipfile.ZipFile(root/'evidence.zip','x',zipfile.ZIP_DEFLATED) as z:
+        for path in sorted(root.glob('*.json')):
+            z.write(path,path.name)
+        for label in LABELS:
+            folder = root/label
+            for name in ('approach.json','requests.json','telemetry.json','exit-code.txt','result.txt'):
+                if (folder/name).is_file():
+                    z.write(folder/name,label+'/'+name)
+            if (folder/'stdout.log').is_file():
+                with (folder/'stdout.log').open(encoding='utf8',errors='replace') as log:
+                    lines = [line for line in log if line.startswith(('Benchmark: racing at ',
+                        'Benchmark: result ','Benchmark: done','TrackProbePath:',
+                        'Runtime: replaced by mods folder: /app0/'))]
+                z.writestr(label+'/diagnostic-lines.txt',''.join(lines[:100]))
+            frames[label] = sorted((folder/'frames').glob('output_*.png'))[:18]
+            for p in frames[label]:
+                try:
+                    preview = world_frames.preview(p.read_bytes())
+                except (ValueError,OSError):
+                    continue
+                if z.fp.tell()+len(preview)<20*1024**2:
+                    z.writestr(label+'/preview/'+p.name,preview)
+        choices = root/'frame-pairs.json'
+        if choices.exists():
+            for i,pair in enumerate(json.loads(choices.read_text())[:2]):
+                selected = {k:next(f for f in frames[k] if f.name==pair[k]['name']) for k in LABELS}
+                if z.fp.tell()+sum(p.stat().st_size for p in selected.values())<=29*1024**2:
+                    for label,p in selected.items():
+                        z.write(p,f'{label}/pair-{i}.png')
+    print('Return:',root/'evidence.zip',flush=True)
+
+
+def run(root,data,trial,exe):
+    work = data/'work'
+    runinfo,lift,model,main,patch = reference(trial/'evidence.zip')
+    run,sign,_,selection = inspect_crest.baseline(work)
+    prior = road_trial.recorded(work)
+    base = work/'visual-recovery'
+    stock,visual = base/PACK,trial/'private'/PACK
+    tool = data/'out/dcmod.exe'
+    deps = [base/'global.rpk',base/'worlds/canada_common.rpk']
+    inputs = vehicle.read_inputs(work/vehicle.PAIR/'launch.cmd')
+    require(runinfo['inputs']==run['inputs']==runner.input_hashes(base,[stock,*deps])
+            and digest(tool)==run['tool'] and digest(visual)==lift['sha256'] and
+            run['race']==vehicle.RACE,'pinned packs, tool or race differ')
+    origin = model['origin']
+    at = crest.alignment(sign['samples'])
+    aim = dict(center=origin,across=(at(-3)[2]-origin[2],origin[0]-at(-3)[0]),distance_m=560.)
+    write_json(root/'run.json',dict(commit=subprocess.check_output(['git','rev-parse','HEAD'],
+        text=True,cwd=Path(__file__).resolve().parents[2]).strip(),trial=TRIAL_SHA,race=vehicle.RACE,
+        stock=run['inputs'][PACK],visual=lift['sha256'],graphics=run['graphics'],exe=run['exe'],
+        aim=aim,physical_edit=False))
+    print('Inspecting tyre accesses in the verified guest image...',flush=True)
+    tyre = wheel_fields.inspect(inputs[0],inputs[2])
+    write_json(root/'tyre-sites.json',tyre)
+    print('Tyre field groups:',tyre['total_groups'],'guarded bytes skipped:',tyre['guarded_bytes_skipped'])
+    cmd = partial(dc,tool,vehicle.child_env(vehicle.CLANG64))
+    scan,verify = runner.pack_tools(cmd,deps)
+
+    def read(pack,targets):
+        verify(pack)
+        rows = scan(pack,*[arg for name in targets for arg in ('--target',name)])['slots']
+        require(len(rows)==len(targets) and {r['target'] for r in rows}==set(targets),
+                'targeted draw readback mismatch')
+        return {r['target']:world.decode(pack,r) for r in rows}
+
+    original = read(stock,[crest.GROUND,crest.MIXED])
+    raised = read(visual,[crest.GROUND])[crest.GROUND]
+    ground = original[crest.GROUND]
+    require(raised[1]==ground[1] and abs(crest.height(*raised,origin)-origin[1]-.16)<.005,
+            'staged crest readback differs')
+    flags = ('--update',inputs[3],'--base',inputs[4])
+    for layer,old,src,opts in [('world',main,stock,()),('patch',patch,'@'+selection['patch_pack'],flags)]:
+        print('Testing serialized shape and index links:',layer,flush=True)
+        def check(row,raw):
+            require(row['id']==old['id'] and hashlib.sha256(raw).hexdigest()==old['sha256'],
+                    'Havok resource changed')
+            return road_indices.analyze(raw,dict(crest=ground,mixed=original[crest.MIXED]),
+                                        prior['wheel-surfaces'],sign['samples'])
+        result, = road_resources.extract(cmd,src,opts,{old['id']},{},analyze=check)
+        write_json(root/(layer+'-indices.json'),result)
+    if not exe:
+        return
+    runner.verify_runtime(exe,run['exe'])
+    save = work/vehicle.SAVE/'user'
+    hashes = vehicle.tree_hashes(save)
+    graphics = root/'graphics'
+    graphics.mkdir()
+    ref = work/'world-star-jc13fmch'
+    if not (ref/'graphics/global.rpk').is_file():
+        ref = next((p for p in work.glob('world-replay-*') if (p/'evidence.zip').is_file()
+                    and digest(p/'evidence.zip')==inspect_crest.SIGN_SHA),ref)
+    require(digest(ref/'evidence.zip') in (replay_world_star.CONTROL_SHA,inspect_crest.SIGN_SHA),
+            'original graphics reference differs')
+    for name in ('global.rpk','stamp.txt'):
+        shutil.copyfile(ref/'graphics'/name,graphics/name)
+    require(digest(graphics/'global.rpk')==run['graphics'],'unexpected graphics provider')
+    require(shutil.disk_usage(root).free>2*stock.stat().st_size+6*1024**3,'insufficient free space')
+    observations,frames = {},{}
+    for label,pack,expected in [('stock',stock,run['inputs'][PACK]),('visual',visual,lift['sha256'])]:
+        folder = root/label
+        local = folder/'runtime'
+        local.mkdir(parents=True)
+        shutil.copyfile(exe,local/vehicle.EXE)
+        runner.verify_runtime(local/vehicle.EXE,run['exe'])
+        target = folder/'mods'/PACK
+        target.parent.mkdir(parents=True)
+        shutil.copyfile(pack,target)
+        print('Starting',label,'pass. Stay centred in chase view and hold a steady speed over the crest.',flush=True)
+        vehicle.launch(folder,local,inputs,save,hashes,expected,vehicle.CLANG64,graphics,
+                       run['graphics'],pack_name=PACK,capture=partial(runner.capture,aim=aim))
+        samples = runner.evidence(folder)
+        record = json.loads((folder/'approach.json').read_text())
+        passage = runner.passage(samples,aim)
+        frames[label] = road_frames(record,origin,at)
+        summary = world_replay.contact_summary(record)
+        values = measure(record,origin,at,ground,raised)
+        observations[label] = values
+        write_json(root/(label+'-pass.json'),dict(passage=passage,observations=values,frames=frames[label],contacts=summary))
+        require(passage['passed_planned_coordinate'] and frames[label] and
+                any(v['planned_delta_m']>=.08 for v in values),
+                label+' missing crest coverage. Preserve reports.')
+    write_json(root/'frame-pairs.json',nearest_frames(frames))
+    comparison = pairing(observations['stock'],observations['visual'])
+    write_json(root/'measurement.json',comparison)
+    print('Wheel coverage:',comparison['coverage'],'Review the frames independently.')
+
+
+def main():
+    p = argparse.ArgumentParser(description=__doc__)
+    p.add_argument('--data-root',required=True,type=Path)
+    p.add_argument('--trial',required=True,type=Path)
+    p.add_argument('--exe',type=Path)
+    p.add_argument('--environment',type=Path)
+    opts = p.parse_args()
+    data = opts.data_root.resolve()
+    root = Path(tempfile.mkdtemp(dir=data/'work',prefix='road-compare-'))
+    print('Working directory:',root,flush=True)
+    try:
+        if opts.environment:
+            shutil.copyfile(opts.environment,root/'environment.json')
+        run(root,data,opts.trial.resolve(),opts.exe)
+        return 0
+    except (ValueError,OSError,KeyError,ImportError,subprocess.SubprocessError,zipfile.BadZipFile) as exc:
+        write_json(root/'failure.json',dict(error=str(exc)[:512]))
+        print('Stopped:',exc,file=sys.stderr)
+        return 1
+    finally:
+        archive(root)
+
+
+if __name__=='__main__':
+    sys.exit(main())

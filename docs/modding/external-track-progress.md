@@ -1,6 +1,102 @@
 # External-track continuation: implementation and status
 
-## Current checkpoint — Forward road support
+## Current checkpoint — Forward road, stock versus visual rise
+
+The Windows offline trial at `36d1c73` passed. Preserve
+`H:\DC-Track-Test\work\road-trial-b99fdu63` and its original ZIP (SHA256
+`1ccb84392090434ec32bccde0c85dcb03fd5b77fabd3c65bda43de1a4a3318e6`).
+The private pack has SHA256
+`1f27dac4d8446f16ee1d218859bdf41a948d3168a64e48d584e5bf937f03ca28`.
+It changes 119, 178, 119 and 73 rows respectively in the four candidate
+draws below. The common profile is 16 cm high with a 32 m length and 5 m
+core width, shifted −4 m to fit the stored bounds. Stock centre at the peak
+is (1479.1157, 60.5872, 796.6328). The largest inter-draw difference was
+29.027 mm. The largest main-draw profile error was 1.319 mm. The 0.826 mm
+maximum lattice discrepancy is between the two offline GLB representations.
+No drive, physics edit or active LOD identification occurred in this trial.
+
+### Collision evidence and missing link
+
+* Both pinned Havok payloads start a legacy binary tag signature at offset
+  24. Strings include hkpExtendedMeshShapeTrianglesSubpart, hkpRigidBody,
+  hkpPhysicsSystem and hkpMoppBvTreeShape. The two regions have pairwise
+  equal ordered XYZ bytes despite the differing payloads. Of 734 distinct
+  crest coordinates, 319 project within one metre of Shape2117, and **all
+  319** are within 0.337 mm vertically. This is strong agreement with the
+  stored grade in the measured region. It does not determine transforms,
+  topology, registration or which layer supplies wheel contact.
+* None of the reported crest layouts of successive XYZ triples shared an
+  edge. The best component covered 1/66 at −4 m. No edit to either Havok
+  resource is justified. The ten observed level road_data positions share
+  a byte phase at 88-byte spacing or multiples thereof, consistent with a
+  separate series of records. The fields and purpose are still unknown.
+* `road_tags.py` checks a bounded subset of the legacy v3 format
+  ([format reference](https://github.com/redstrate/Physis/blob/HEAD/src/havok/binary_tag_file_reader.rs)).
+  Check version, stop position, class members, coordinate-containing array
+  spans and object references. Unsupported data produces a partial report.
+  Even a complete path is a serialized reference, never evidence of a live
+  registered shape. `road_indices.py` independently tests 12-byte vertex
+  origins from tag fields, long metric runs, and unique 1 mm visual face
+  anchors. It tests 16/32-bit little-endian lists and decoded packed integer
+  arrays at steps 3 and 4. Reordered vertices and alternate triangulations
+  are allowed. Check voting limits, shared edges, nonmanifold counts,
+  loaded wheels from both drives and 66-point coverage. A miss does not
+  rule out compressed indices, strips, separate subparts or another query.
+* The known tyre code at +0x7c5a40 consumes up to three material pointers
+  and weights. The writer and the geometric hit producing them remain
+  unknown. The host telemetry observes their downstream state. The trial
+  had no Capstone, so there was no native code result. The new runner
+  decodes only the bounded tyre neighborhood, skips guarded fragments,
+  includes short pre-store context and handles vector stores spanning both
+  fields. Capstone 5.0.6 and 5.0.7 misclassified the tested MOVUPS memory
+  destination. The regression checks both directions. Follow a candidate
+  writer back to the actual query and compare its returned shape/subpart
+  with the serialized graph before considering any native change.
+
+### Next Windows action
+
+Run `tools\track_import\road_compare.ps1` from the verified development
+revision. Defaults use the above archive and private pack, existing game
+inputs in `H:\DC-Track-Test`, the original full-detail settings, fresh clones
+of the previously verified save and the diagnostics build in
+`H:\ws-c68eb0ceaa\out`. The script records host Python compatibility, then
+uses a private SHA256-pinned embedded CPython 3.12.10 x64, packaging 25.0
+and Capstone 5.0.6. PyPI has a py3-none-win_amd64 wheel. The prior pip error
+alone cannot distinguish an incompatible tag from package-index problems.
+There is no global installation, pip resolver or game rebuild. The isolated
+decoder must load and pass its x86-64 self-test. Use `-Offline` only to
+suppress gameplay. Do not regenerate the successful trial.
+
+The two automatic launches use the stock copy first and the exact staged
+visual-only pack second, with the same vehicle, chase camera and daylight
+configuration. Drive manually along the same line, clear the crest and keep
+moving until automatic exit. TrackProbe samples about twice a second. Aim
+for the same steady speed through the crest and avoid braking there. The
+stock gate requires loaded observations inside the raised area. If it
+fails, there is no second launch. Return the printed `evidence.zip` even
+on failure. Private game files, images of the executable, full logs and
+saves stay local. Setup errors have a separate ZIP in the new tools folder.
+
+Review the closest frame pairs and previews manually. Coordinates are
+trigger poses, with possible presentation lag. Compare `measurement.json`
+and the per-pass reports. Observations match one-to-one by wheel within
+4 m longitudinally, 0.6 m laterally, 3 m/s in estimated forward speed and
+0.08 rad heading. The height residual subtracts the stock grade at each
+wheel's own XZ. The high-rise summary requires all four wheels represented
+where both predicted lifts are at least 8 cm. Check approach/departure
+offsets, loads and sampling separately. These are observational comparisons.
+Neither a screenshot nor a changed wheel height proves the road collider.
+If the comparison is inconclusive, preserve it and resolve the native
+query or obtain denser local measurements before attempting a collider.
+
+Latest local validation passed 219 Python tests with Capstone 5.0.6, the
+native modkit self-test and TrackProbe tests. Archived telemetry replay
+covered the 8 sign-drive wheel rows. PowerShell syntax, dependency extraction,
+hashes and setup failure packaging were checked on Linux. The private
+Windows interpreter, real tyre sites, subpart decode and game passes still
+require the Windows installation.
+
+## Previous checkpoint — Forward crest investigation
 
 The Windows `9592f60` crest investigation passed. Preserve its eight-report
 archive (SHA256 `f192008c31c7f46e341fca55abf7eb03b9010afa910f0b250903573ed48af042`).
@@ -28,21 +124,10 @@ packfile or TAG0 container. Separate road_data 003497e6c675af12 has 4 and
 6 triplets respectively. These are leads only. No shape registration,
 active provider or road contact owner is established.
 
-**Next step.** Use `tools/track_import/road_trial.py --data-root H:\DC-Track-Test`
-on the installation holding the original sign and crest archives. This runs
-offline only. Return the new `work/road-trial-*/evidence.zip` even if a gate
-stops. The earlier `inspect_crest.py` experiment is complete. Do not rerun it.
-The runner introduced after `e15d696` combines resource comparisons, bounded
-static tyre-field inspection and private four-draw visual staging. The first checkpoint
-is `b902ca6`. The connected-surface follow-up passed 208 Python tests including
-a synthetic four-draw RPK round trip, plus the native modkit and TrackProbe
-checks. Real road payloads and the prepared BBPROBE6 executable are absent
-from the cloud. Use Python 3.10+ with Capstone 5.0.6 in a separate environment.
-Preserve the original crest and sign ZIPs in place. The runner locates them
-by exact SHA256, reads the previous launcher as data, and uses the existing
-`out/dcmod.exe` with DLLs in `H:\MSYS2\clang64\bin`. No game build is required.
+The completed `road_trial.py` followed `inspect_crest.py`. Keep its original
+outputs intact. The following describes the historical trial checks.
 
-### Decision gates for the next archive
+### Decision gates used for the road trial
 
 1. Check `failure.json` first. On a stop, retain the new archive and keep
    any private output out of the mods directory. The archive contains

@@ -59,7 +59,7 @@ class TagsTest(unittest.TestCase):
             self.assertEqual(lead['vertex_origin'],53)
             self.assertEqual(lead['shared_edges'],5)
             self.assertEqual(lead['coverage']['best_component_points'],2)
-            self.assertFalse(report['registered'])
+            self.assertFalse(report['registration_verified'])
             self.assertFalse(idx.find(raw[:165],Tags(raw,[]),xyz,(pts,faces),[],probes)['candidates'])
 
     def test_nonunique_spatial_anchors_excluded(self):
@@ -68,3 +68,14 @@ class TagsTest(unittest.TestCase):
         self.assertEqual(idx.anchors(xyz,draw)[1],1)
         xyz[36]=(1.,1.0001,1.)
         self.assertEqual(idx.anchors(xyz,draw)[1],0)
+
+    def test_alternate_topology_from_metric_run_without_shared_faces(self):
+        pts = {48+i*12:(1470.+i//2,60.,800.+i%2) for i in range(20)}
+        raw = bytes(48)+b''.join(struct.pack('<3f',*p) for p in pts.values())
+        raw += bytes(33)+b''.join(struct.pack('<3H',i,i+1,i+2) for i in range(18))
+        result = idx.find(raw,Tags(raw,[]),pts,({},[]),[],[(0,(1475.,60.,800.2))])
+        self.assertEqual(result['visual_anchor_faces'],0)
+        lead = result['candidates'][0]
+        self.assertEqual(lead['origin_lead'],'metric-run')
+        self.assertEqual(lead['grade_faces'],18)
+        self.assertEqual(lead['coverage']['best_component_points'],1)
