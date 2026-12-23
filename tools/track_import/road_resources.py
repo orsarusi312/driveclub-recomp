@@ -125,13 +125,7 @@ def packfile(data,start):
 XYZ = re.compile(rb'(?=...\x44...\x42...\x44)',re.S)
 
 
-def spatial(data,anchors):
-    """Two measured ground neighborhoods. Require all three vertices for a face-set lead."""
-    coords = {p for group in anchors.values() for tri in group.values() for p in tri}
-    found = {}
-    counts = Counter()
-    prior = {}
-    pairs = Counter()
+def coordinates(data):
     for i,m in enumerate(XYZ.finditer(data)):
         require(i<2_000_000,'coordinate evidence budget')
         pos = m.start()
@@ -142,6 +136,17 @@ def spatial(data,anchors):
             region='mixed'
         else:
             continue
+        yield region,pos,p
+
+
+def spatial(data,anchors):
+    """Two measured ground neighborhoods. Require all three vertices for a face-set lead."""
+    coords = {p for group in anchors.values() for tri in group.values() for p in tri}
+    found = {}
+    counts = Counter()
+    prior = {}
+    pairs = Counter()
+    for region,pos,p in coordinates(data):
         counts[region]+=1
         if pos-prior.get(region,-100) in (12,16):
             pairs[str(pos-prior[region])]+=1
@@ -181,7 +186,7 @@ def inspect(data,anchors):
     return report
 
 
-def extract(cmd,path,flags,selected,anchors):
+def extract(cmd,path,flags,selected,anchors,*,analyze=None):
     require(0<len(selected)<=3 and all(re.fullmatch('[0-9a-f]{16}',k) for k in selected),
             'invalid extraction scope')
     with tempfile.TemporaryDirectory() as tmp:
@@ -198,5 +203,6 @@ def extract(cmd,path,flags,selected,anchors):
                     r['stored_bytes']<=128*1024**2,'invalid physics resource header or size')
             r['names'] = row['names'][:3]
             r['dependency_count']=len(r.pop('dependencies'))
-            r.update(inspect((folder/row['file']).read_bytes(),anchors))
+            raw = (folder/row['file']).read_bytes()
+            r.update(inspect(raw,anchors) if analyze is None else analyze(r,raw))
         return resources

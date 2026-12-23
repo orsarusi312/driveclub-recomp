@@ -1,0 +1,50 @@
+# SPDX-License-Identifier: GPL-2.0-or-later
+from pathlib import Path
+import struct
+import sys
+import unittest
+
+sys.path.insert(0,str(Path(__file__).resolve().parents[1]))
+import contact_geometry as cg
+import road_resources as road
+
+
+class GeometryTests(unittest.TestCase):
+    def setUp(self):
+        self.pts = [(1470.+x,60.,800.+z) for x in range(3) for z in range(2)]
+        self.faces = [(0,1,2),(2,1,3),(2,3,4),(4,3,5)]
+        self.wheel = dict(position=(1470.4,60.33,800.2),wheel=0,sample=27,
+                          load_N=2000,contacts=[dict(kind=0)])
+
+    def blob(self,shift=0,header=b'x'):
+        return header+b''.join(b''.join(struct.pack('<fff',x,y+shift,z)
+                               for x,y,z in (self.pts[i] for i in f))+struct.pack('<I',index)
+                               for index,f in enumerate(self.faces))
+
+    def compare(self,**kwargs):
+        data = self.blob(**kwargs)
+        pts = {o:p for _,o,p in road.coordinates(data)}
+        return cg.compare_region(data,pts,[('W',self.wheel)],(self.pts,self.faces))
+
+    def test_strided_faces_edges_material_candidate_and_wheel_projection(self):
+        result = self.compare()
+        self.assertEqual(result['hits'],12)
+        self.assertEqual(result['distinct'],6)
+        self.assertEqual(result['contiguous_12_run_lengths'],{3:4})
+        lead = result['face_hypotheses'][0]
+        self.assertEqual((lead['stride'],lead['shared_edges'],lead['covered_wheels']),(40,3,1))
+        self.assertAlmostEqual(lead['wheels'][0]['wheel_minus_candidate_m'],.33)
+        self.assertEqual(lead['wheels'][0]['following_u32'],0)
+
+    def test_counts_alone_cannot_identify_geometry(self):
+        a,b,c = self.compare(),self.compare(shift=.25),self.compare(header=b'longer')
+        self.assertEqual(a['hits'],b['hits'])
+        self.assertEqual(a['ordered_xyz_sha256'],c['ordered_xyz_sha256'])
+        self.assertNotEqual(a['ordered_xyz_sha256'],b['ordered_xyz_sha256'])
+        self.assertEqual(b['within_5cm_of_surface'],0)
+        self.assertEqual(b['dominant_nearest_deltas_m'][0],((0,.25,0),6))
+
+    def test_repeated_degenerate_triplets_not_ground(self):
+        raw = struct.pack('<3f',*self.pts[0])*20
+        points = {o:p for _,o,p in road.coordinates(raw)}
+        self.assertFalse(cg.face_tests(raw,points,[('W',self.wheel)]))
