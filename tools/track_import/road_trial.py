@@ -38,7 +38,8 @@ def recorded(work):
     raise ValueError('verified work/crest-*/evidence.zip missing')
 
 
-def resources(cmd,sources,prior,ground,root):
+def resources(cmd,sources,prior,ground,root,samples):
+    probes = contact_geometry.corridor(samples,ground['crest'])
     delta = prior['delta']
     main, = delta['main_only_havok']
     patch, = delta['patch_only_havok']
@@ -48,7 +49,7 @@ def resources(cmd,sources,prior,ground,root):
         def check(row,raw):
             require(row['id']==rid and hashlib.sha256(raw).hexdigest()==old['sha256'],
                     'changed road resource '+rid)
-            stats = contact_geometry.analyze(raw,ground,prior['wheel-surfaces'])
+            stats = contact_geometry.analyze(raw,ground,prior['wheel-surfaces'],probes)
             require({k:r['hits'] for k,r in stats['regions'].items()}==old['float3_box_hits'],
                     'coordinate replay differs')
             return dict(sha256=old['sha256'],**stats)
@@ -97,7 +98,7 @@ def run(root,data):
     sources = dict(world=(pack,()),patch=('@'+selection['patch_pack'],flags),
                    level=('@data/leveldata/canada_road_circuit_02_n.rpk',flags))
     print('Checking mapped tyre fields and three pinned payloads...',flush=True)
-    resources(cmd,sources,prior,dict(crest=draws[crest.GROUND],mixed=draws[crest.MIXED]),root)
+    resources(cmd,sources,prior,dict(crest=draws[crest.GROUND],mixed=draws[crest.MIXED]),root,sign['samples'])
     patch = {r['id'] for r in world_support.inventory(cmd,*sources['patch'])}
     for t in crest_lift.TARGETS:
         ref, = [r for r in prior['wheel-surfaces']['sign_draws'] if r['target']==t]

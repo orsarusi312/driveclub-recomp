@@ -33,9 +33,68 @@ on the installation holding the original sign and crest archives. This runs
 offline only. Return the new `work/road-trial-*/evidence.zip` even if a gate
 stops. The earlier `inspect_crest.py` experiment is complete. Do not rerun it.
 The runner introduced after `e15d696` combines resource comparisons, bounded
-static tyre-field inspection and private four-draw visual staging. The last
-local checkpoint passed 201 Python tests, modkit and TrackProbe. Real road
-payloads and the prepared BBPROBE6 executable are absent from the cloud.
+static tyre-field inspection and private four-draw visual staging. The first checkpoint
+is `b902ca6`. The connected-surface follow-up passed 208 Python tests including
+a synthetic four-draw RPK round trip, plus the native modkit and TrackProbe
+checks. Real road payloads and the prepared BBPROBE6 executable are absent
+from the cloud. Use Python 3.10+ with Capstone 5.0.6 in a separate environment.
+Preserve the original crest and sign ZIPs in place. The runner locates them
+by exact SHA256, reads the previous launcher as data, and uses the existing
+`out/dcmod.exe` with DLLs in `H:\MSYS2\clang64\bin`. No game build is required.
+
+### Decision gates for the next archive
+
+1. Check `failure.json` first. On a stop, retain the new archive and keep
+   any private output out of the mods directory. The archive contains
+   top-level JSON only. The three extracted resources are temporary.
+2. Inspect `comparison.json` for equality of the ordered XYZ byte sequences
+   in each region. Equal counts alone do not imply equal coordinates.
+   Inspect `world.json` and `patch.json` independently. Compare nearest
+   visual offsets, grade residuals and consecutive triplet runs.
+   Provider activation is unknown. In `level.json`, sparse offsets and proximity
+   test for a different representation. No inferred road_data schema.
+3. For each proposed record layout and shift check `corridors`. A full
+   lead requires 66/66 points on one component at ±0.85 m from the measured
+   heading, one-metre spacing over 32 m, within 50 mm of stock Shape2117.
+   Faces must share an exact full edge with incidence two to join. Coincident
+   duplicate triangles are excluded. Missing references, ambiguous heights
+   and competing components cannot count as hits. Compare
+   `best_component_loaded_by_run` against 6 W and 8 sign observations at
+   the crest. Inspect `candidate_minus_visual_m` at the same measured XZ
+   and the mixed-region control (8 loaded observations). A following word
+   grouped by surface kind is only a correlation. In particular one kind-4
+   observation cannot establish a material table. This bounded test can
+   miss indexed, transformed, quantized or compressed shapes.
+4. Inspect `tyre-sites.json` for code storing both a surface pointer and
+   a blend weight before the tyre update. The bounded linear disassembly
+   can miss optimized code or reuse a register for unrelated objects.
+   Require a traced query result, registered body/shape and active resource
+   link before considering collision edits. If there is no coherent serialized
+   lead, follow the surface producer upstream from the tyre code. This repo
+   exposes telemetry in the host runtime but no established replacement
+   road-query ABI. Do not edit MOPP geometry without handling its acceleration
+   structure, bounds and material references.
+5. Independently read `lift.json` and `wheel-reference.json`. The planner
+   tries one common 10–16 cm profile at shifts 0, −2, −4 or −6 m, with
+   a 5 m core and a 3 m fade on each side. It changes only exclusive Y
+   values in a private RPK, never clipping to stock bounds. It checks
+   99 locations per draw and limits profile error and inter-draw differences
+   to 40 mm. The reconstructed GLBs are independent offline references.
+   Staging and readback do not establish visual selection or wheel support.
+
+### Physical acceptance criteria
+
+Do not use a stale material slot as a support measurement. W sample 28
+wheels 2 and 3 retained weighted material records at zero load. For a future
+controlled test compare stock, visual-only and collider-enabled passes at
+matched XZ stations, speed, car and line. Sample densely on approach, rise
+and departure. Compare actual wheel-query contact heights and normals,
+loaded wheel centres, vertical loads, independently verified chassis pose
+and suspension travel. Require the response to track the authored profile
+and recover outside the section. TrackProbe's centre averages wheel positions.
+The telemetry bridge's normalized suspension channel is load-derived.
+Neither independently measures chassis motion or damper travel. No physical
+pass has been recorded.
 
 ## Verified regressions — Forward crest, wire 628
 
