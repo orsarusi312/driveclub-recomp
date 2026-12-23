@@ -218,7 +218,7 @@ def bundle(root):
     prep = root/'preparation.json'
     aim = json.loads(prep.read_text())['aim'] if prep.exists() else None
     with zipfile.ZipFile(target,'x',compression=zipfile.ZIP_DEFLATED) as archive:
-        for name in ('run.json','replay.json','preparation.json','selection.json','passage.json','failure.json','graphics/stamp.txt'):
+        for name in ('run.json','replay.json','preparation.json','selection.json','support.json','passage.json','failure.json','graphics/stamp.txt'):
             if (root/name).is_file():
                 archive.write(root/name,name)
         for label in ('control','marker'):

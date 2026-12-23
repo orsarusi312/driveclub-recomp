@@ -40,7 +40,8 @@ class SignTests(unittest.TestCase):
                 for f in faces:
                     ys,zs = zip(*(points[j][1:] for j in f))
                     self.assertFalse(min(ys)<70.2<max(ys) and min(zs)<z<max(zs))
-            self.assertGreater(points[16][2],points[100][2])
+            self.assertGreater(points[0][2],points[8][2])
+            self.assertTrue(set(range(8)) <= {v for f in faces[:8] for v in f})
 
     def test_external_glb_and_unsupported_inputs(self):
         with tempfile.TemporaryDirectory() as tmp:
@@ -110,13 +111,19 @@ class SignTests(unittest.TestCase):
             if args[:2]==('track','files'):
                 return '  worlds/canada_road_circuit_02_n_patch.rpk'
             if args[:2]==('rpk','list'):
-                return 'mesh  0008000000000033 123 test'
+                if str(args[2]).startswith('@'):
+                    return 'mesh  0008000000000033 123 test'
+                return cmd('rpk','list',stock)
+            if args[:2]==('rpk','extract'):
+                return cmd('rpk','extract',stock,'id:'+mesh['id'],*args[4:6])
             return cmd(*args[:4])
         pick = partial(sign.choose,cmd=info,inputs=[None]*5,model=model)
         with patch.object(runner,'SLOT_COUNT',3),patch.object(wire,'SIBLINGS',()), \
                 patch.object(wire,'PREVIOUS',wire.TARGET):
             _,aim,_ = runner.prepare(root,stock,marker,route(),{world.PACK:runner.digest(stock)},
                 root,scan,verify,pick,stage=partial(sign.stage,model=model))
+        self.assertEqual(json.loads((root/'support.json').read_text())['errors'],
+                         ['verified W archive unavailable'])
         changed = scan(marker)['slots'][0]
         self.assertEqual(aim['signature'],changed['draw_probe_signature'])
         self.assertNotEqual(aim['signature'].split(':')[-1],row['draw_probe_signature'].split(':')[-1])

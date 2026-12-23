@@ -8,7 +8,10 @@ scenery draw at the start line. The [track notes](tracks.md) distinguish the
 main world from the patch, country-common and level-data packs. This experiment
 edits one small part of one draw in a private copy of the main world only.
 
-## Current test — one overhead span at the crest
+## Confirmed Windows baseline — one overhead span at the crest
+
+The W passed in gameplay at `d672fb1`. Keep this procedure for regression
+only. Continue with the [TC2000 GLB sign and physics evidence](external-track-progress.md).
 
 The Windows diamond run at `9e85dbb` passed staging, the pack override,
 benchmark and path checks. The driver reported no identifiable diamond

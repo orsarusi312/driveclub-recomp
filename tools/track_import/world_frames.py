@@ -77,7 +77,7 @@ def comparison(root, *, sign=False):
         current = []
         approach = root/'marker/approach.json'
         if approach.is_file():
-            current = frames(root,json.loads(approach.read_text()),'wire',out)
+            current = frames(root,json.loads(approach.read_text()),after,out)
         old = []
         for folder in root.parent.glob('world-replay-*'):
             archive = folder/'evidence.zip'

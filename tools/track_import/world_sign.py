@@ -1,6 +1,7 @@
 # SPDX-License-Identifier: GPL-2.0-or-later
 """An original GLB in the confirmed stationary cable allocation. Visual only."""
 from collections import Counter
+import json
 import math
 from pathlib import Path
 
@@ -10,6 +11,7 @@ from track_import import require
 from vehicle_marker import native_winding
 import world_star as world
 import world_wire as wire
+import world_support
 
 INDEX = '000463610eb30ccd'
 ROWS, TRIANGLES = 152, 222
@@ -89,7 +91,8 @@ def fit(mesh):
         faces.extend([(b,c,v),(c,a,v)])
     # Split corners into coincident seam rows to keep the exact original row range.
     uses = Counter(i for f in faces for i in f)
-    for j,f in enumerate(faces):
+    for j in reversed(range(len(faces))):
+        f = faces[j]
         tri = list(f)
         for k,i in enumerate(f):
             if len(points)<ROWS and uses[i]>1:
@@ -97,6 +100,12 @@ def fit(mesh):
                 tri[k] = len(points)
                 points.append(points[i])
         faces[j] = tuple(tri)
+    # Put vertices in first-use order so MeshProbe's eight sampled rows
+    # correspond to geometry referenced by the start of this draw.
+    order = dict.fromkeys(i for f in faces for i in f)
+    remap = {v:i for i,v in enumerate(order)}
+    points = [points[i] for i in order]
+    faces = [tuple(remap[i] for i in f) for f in faces]
     # Right front has lower world Z than left front on this westbound approach.
     cx,cy,cz = wire.CENTRE
     points = [world.XYZ.unpack(world.XYZ.pack(cx+z,cy+y,cz-x)) for x,y,z in points]
@@ -141,6 +150,8 @@ def check_ranges(row, peers):
 def choose(pack, rows, samples, report, *, cmd, inputs, model):
     row,aim,_,_ = wire.choose(pack,rows,samples,report,cmd=cmd,inputs=inputs,topology=model[2])
     check_ranges(row,rows)
+    world_support.inspect(pack,rows,report.with_name('support.json'),cmd,inputs,
+                          json.loads(report.read_text())['patch_pack'])
     aim.update(shape='wire_glb',**model[2])
     return row,aim,list(range(7866,8018)),list(range(TRIANGLES))
 

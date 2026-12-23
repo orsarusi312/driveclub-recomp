@@ -55,6 +55,51 @@ triangles, no duplicate faces, exclusive storage, unchanged mesh records,
 full pack byte comparison outside edits and independent geometry readback.
 A failure stops before launch. No automatic donor substitution.
 
+### Physics and placement follow-up
+
+The confirmed W crossed about 8.91 m above the mean wheel position. That
+speaks to placement only. In its 256 weighted contact records, 255 reported
+kind 0 and raw fields (1,0). One reported kind 4 and (1,2.15) at sample 19,
+wheel 1, at 446.805 m travelled, XYZ (1583.9924,55.1095,779.3917), load
+5474.431 N. The other three wheels at that sample were on kind 0.
+`runtime_pad.c` identifies these kinds as asphalt and gravel and wheel 1
+as left front. `runtime_track_probe.h` reads wheel positions at state
++0x180 + 0x40*w. For each wheel block at vehicle +0x5d0*w it reads three
+surface pointers from +0x2e0 and weights from +0x2f8. The kind and two
+grip fields belong to the pointed-to surface. These reads do not expose the
+triangle, body, loaded pack or contact query that selected the surface.
+
+`support.json` accompanies the sign experiment. It reuses the verified W
+recording and current full mesh report. It compares stored triangle heights
+at the four wheels for samples 19, 27 and 28, restricted to at most 32 draws
+whose boxes contain a wheel in XZ, with a one-metre Y tolerance. It uses
+untransformed static float XYZ draws only. An overlap is a spatial lead only,
+and a miss leaves other coordinate frames and procedural roads open.
+The capacity shortlist checks disjoint reported ranges in the same scene
+dependency as wire 628. It excludes the road-name candidates for visual
+replacement, but the separate height comparison includes them. Trial use of
+a larger draw would still require proving its scene selection, LOD, material,
+position format, index span, patch providers and cull envelope.
+
+The stock Forward main pack counts 33 Havok resources, 130 rigid-body
+bindings, 130 scene objects and two solids. Equal counts do not imply a
+one-to-one mapping. The support report records directed resource dependencies
+in the main, update, Canada common and level-data packs, suppressing ambiguous
+destinations. The current dcmod extract command emits all TOC dependencies
+even with an ID filter. A temporary directory holds the manifest and one
+small resource per pack during inspection. The shared ZIP excludes these
+files. Missing providers and inspection errors limit conclusions. No physics
+bytes are edited.
+
+**Next decision.** After the sign run, verify the changed position and index
+prefixes, compare both views with the W, then inspect the level road resources
+and scene-to-binding/Havok edges near the mixed-surface sample. Before a
+physical ramp test, establish a loaded collision owner and the local-to-world
+mapping, and distinguish a road-specific surface query from a scenery rigid
+body. Use a short measured section with an unchanged reference drive. Require
+repeatable changes in loaded wheel heights and contact properties, independent
+of the visual mesh, before treating it as native road support.
+
 ## Historical implementation notes
 
 This continues `ca8f4cd` on `feat/external-track-foundation`, retaining its modkit
