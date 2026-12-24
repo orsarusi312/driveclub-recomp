@@ -37,6 +37,37 @@ in the crest before starting the visual pass.
   but cannot resolve suspension, alternate surfaces or cross-run differences.
   These independent checks never promote an insufficient paired result.
 
+### Collision review in the same run
+
+Keep `work\road-trial-b99fdu63` as the input. Return the **new** printed
+`work\road-compare-*\evidence.zip` even on insufficient coverage. Check
+`world-indices.json` (000a8d7dfa09480a) and `patch-indices.json`
+(000a8fafc3a5c9e7) separately. Require `tagfile.complete` before tracing
+references. Check SDK, stop layout if incomplete, class and subpart fields,
+trailing bytes, physics-to-mesh paths and `serialized_crest`. The latter counts
+coordinates after the end tag and distinguishes opaque data from aligned
+three- or four-component vectors. It tests named byte/packed integer index
+fields only for a unique, direct vector origin on that same remembered
+object. The two tested list strides are hypotheses. Reject out-of-range
+corners. Inspect connected coverage of the 66 reference positions,
+shared edges, nonmanifold edges and the parent chain independently of the
+legacy heuristic `crest` results. A graph walk or a nearby surface alone
+cannot establish the collision provider selected at runtime.
+
+The tyre check keeps the original guarded 128 KiB code region and separates
+immediate clears, vector stores, possible scalar pairs and indexed writes
+to a single array. It also tests constant displacement multiples of the
+four wheels' 0x5d0 spacing without joining different multiples. These are
+static leads. To justify a physics experiment, identify a positive contact
+producer and connect its query result to a registered body, shape and subpart.
+Do not patch material weights or move coordinates under an unchanged MOPP.
+
+Validation here covers synthetic v4 streams, a serialized body/shape link,
+packed indices, wrong corners, partial input and the bounded draw callback.
+The archived reports do not contain the raw tagfiles or prepared guest image.
+Actual tag decoding, AI player callback availability, paired coverage, edited
+draw matches and visible elevation still require Windows evidence.
+
 ## Forward crest follow-up — Windows archive from 515fd30
 
 Preserve evidence SHA256 `a1290597907a50d614ccf767fbacefff0c9d0ac688f396286180189a32f93854`.

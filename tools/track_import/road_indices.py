@@ -3,6 +3,7 @@
 from collections import Counter, defaultdict
 from itertools import permutations
 import math
+import re
 import struct
 
 import contact_geometry as cg
@@ -186,6 +187,93 @@ def find(data,reader,pts,draw,wheels,probes):
     return report
 
 
+def serialized_crest(reader,tags,points,probes):
+    """Restrict links to completed walks. Compare array-aligned grade faces with the corridor."""
+    if not tags['complete']:
+        return dict(status='incomplete tag walk',stop=tags.get('stop'))
+    # Group by remembered object, not a class name or distance in the file.
+    by_object = defaultdict(list)
+    for f in reader.arrays:
+        by_object[f['object']].append(f)
+    parents = defaultdict(list)
+    for src,refs in reader.links.items():
+        for member,dst in sorted(refs):
+            parents[dst].append((src,member))
+    report = dict(status='walked',runtime_verified=False,arrays=[],
+                  crest_offsets=len(points),after_end=sum(o>=tags['offset'] for o in points))
+    remaining = 2000000
+    for xyz in sorted(reader.arrays,key=lambda f:-f['coordinate_starts']):
+        if not xyz['coordinate_starts'] or len(report['arrays'])>=24:
+            break
+        obj = xyz['object']
+        fields = by_object[obj]
+        candidates = [f for f in fields if f['kind'] in (1,2)
+                      and re.fullmatch(r'(?:indices|indexes|triangleIndices)(?:8|16|32)?',f['member'],re.I)]
+        row = dict(object=obj,owner=reader.objects[obj],member=xyz['member'],offset=xyz['start'],
+                   parents=[[i,reader.objects[i],key] for i,key in parents[obj][:12]],
+                   index_fields=[(f['member'],f['count'],f['start']) for f in candidates[:8]],
+                   tests=[])
+        report['arrays'].append(row)
+        if xyz['kind']!=4 or xyz.get('components') not in (3,4):
+            row['status']='opaque or non-vector field'
+            continue
+        stride = 4*xyz['components']
+        hits = {(o-xyz['start'])//stride:p for o,p in points.items()
+                if xyz['start']<=o<=xyz['end']-12 and (o-xyz['start'])%stride==0}
+        row.update(aligned_crest_vertices=len(hits),stride=stride)
+        if len(hits)<3:
+            continue
+        # Multiple inline records can share one enclosing object. Do not
+        # cross-join their arrays or assume which local index origin applies.
+        if (xyz['depth'] or sum(f['kind']==4 and f.get('components') in (3,4)
+                                and f['coordinate_starts']>0 for f in fields)!=1):
+            row['status']='ambiguous or inline origin'
+            continue
+        for f in candidates[:8]:
+            if f['depth']:
+                continue
+            n = f['count']
+            if n>remaining:
+                report['budget_reached']=True
+                return report
+            remaining -= n
+            if f['kind']==2:
+                saved = reader.pos
+                reader.pos = f['start']
+                try:
+                    values = [reader.number() for _ in range(n)]
+                    require(reader.pos==f['end'],'packed index end differs')
+                finally:
+                    reader.pos = saved
+            else:
+                values = reader.data[f['start']:f['end']]
+            # Common layouts use three corners, sometimes with a fourth
+            # padding element. Neither stride is established by the name.
+            for step in (3,4):
+                if n%step:
+                    continue
+                result = dict(member=f['member'],offset=f['start'],step=step)
+                row['tests'].append(result)
+                if any(v<0 or v>=xyz['count'] for i,v in enumerate(values) if i%step<3):
+                    result['status']='corner out of range'
+                    continue
+                faces = {}
+                for i in range(0,n,step):
+                    face = tuple(values[i:i+3])
+                    if len(set(face))==3 and all(v in hits for v in face):
+                        faces[i]=face
+                        if len(faces)>4096:
+                            break
+                if len(faces)>4096:
+                    result['status']='local face budget'
+                    continue
+                labels,edges = cg.components(faces,hits)
+                result.update(local_faces=len(faces),shared_edges=edges[2],
+                              nonmanifold_edges=sum(num for k,num in edges.items() if k>2),
+                              coverage=cg.coverage(hits,faces,labels,probes))
+    return report
+
+
 def analyze(data,draws,prior,samples):
     require(len(data)<=2000000,'unexpected resource size')
     groups = dict(crest={},mixed={})
@@ -199,6 +287,7 @@ def analyze(data,draws,prior,samples):
     probes = [(d,p) for d,p in cg.corridor(samples,draws['crest']) if abs(d+4)<=16]
     # Use the mixed transition as an independent vertex-alignment test, not
     # as another search for a crest. Never infer an array from a type string.
-    return dict(tagfile=tags,crest=find(data,reader,groups['crest'],draws['crest'],
+    return dict(tagfile=tags,serialized_crest=serialized_crest(reader,tags,groups['crest'],probes),
+                crest=find(data,reader,groups['crest'],draws['crest'],
                 cg.wheel_groups(prior,'crest'),probes),
                 mixed_anchor_faces=anchors(groups['mixed'],draws['mixed'])[1])

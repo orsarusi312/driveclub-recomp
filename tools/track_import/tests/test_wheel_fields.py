@@ -53,3 +53,14 @@ class Tests(unittest.TestCase):
         self.assertFalse(store['possible_scalar_pair'])
         load, = self.decode('c5f82883f0020000 c3')
         self.assertFalse(load['both_stored'])
+
+    def test_unrolled_surface_stores_and_single_array_loop(self):
+        pair, = self.decode('488983b0080000 f30f1183c8080000 c3')
+        self.assertTrue(pair['possible_scalar_pair'])
+        self.assertEqual(pair['stride_multiple'],1)
+        self.assertEqual(pair['field_accesses'][0]['offset'],'0x2e0')
+        self.assertFalse(self.decode('488983b0080000 f30f1183f8020000 c3'))
+        loop, = self.decode('488984cbe0020000 c3')
+        self.assertTrue(loop['indexed_scalar_store'])
+        self.assertFalse(loop['possible_scalar_pair'])
+        self.assertEqual(loop['field_accesses'][0]['index'],'rcx')

@@ -102,3 +102,34 @@ class TagsTest(unittest.TestCase):
             result = Tags(bad,[]).parse()
             self.assertFalse(result['complete'])
             self.assertNotIn('mesh_links',result)
+
+    def test_v4_independent_indices_and_shape_link(self):
+        header = (bytes(24)+MAGIC+number(1)+number(4)+name('hk_2014.2.0-r1')
+                  +schema('hkpPhysicsData','bodies',24,'hkpRigidBody')
+                  +schema('hkpRigidBody','shape',8,'hkpExtendedMeshShape')
+                  +number(2)+name('hkpExtendedMeshShape')+bytes(2)+number(2)
+                  +name('vertices')+number(20)+name('indices16')+number(18)
+                  +number(4)+number(1)+b'\x01'+number(1)+number(2)
+                  +number(4)+number(2)+b'\x01'+number(3)
+                  +number(4)+number(3)+b'\x03'+number(8)+number(3))
+        points = {len(header)+12*i:(i//2,0,i%2) for i in range(8)}
+        vertices = b''.join(struct.pack('<3f',*p) for p in points.values())
+        corners = [j for i in range(6) for j in (i,i+1,i+2)]
+        data = header+vertices+number(18)+number(4)+b''.join(map(number,corners))
+        for end in (number(7),b'',number(7)+bytes(12)):
+            reader = Tags(data+end,points)
+            report = reader.parse()
+            result = idx.serialized_crest(reader,report,points,[(0,(.3,0,.4)),(1,(2.8,0,.5))])
+            if not end:
+                self.assertNotIn('arrays',result)
+                continue
+            self.assertFalse(result['runtime_verified'])
+            self.assertEqual(report['physics_to_mesh_paths'][0][-1][1],'hkpRigidBody')
+            row, = result['arrays']
+            self.assertEqual(row['parents'],[[2,'hkpRigidBody','shape']])
+            test, = row['tests']
+            self.assertEqual(test['shared_edges'],5)
+            self.assertEqual(test['coverage']['best_component_points'],2)
+        reader = Tags(data[:-1]+number(8)+number(7),points)
+        bad = idx.serialized_crest(reader,reader.parse(),points,[])
+        self.assertEqual(bad['arrays'][0]['tests'][0]['status'],'corner out of range')

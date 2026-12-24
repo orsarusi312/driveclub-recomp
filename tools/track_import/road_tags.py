@@ -33,6 +33,7 @@ class Tags:
         self.schema = []
         self.version = None
         self.last = None
+        self.last_layout = None
         self.integers = []
 
     def take(self,n):
@@ -45,6 +46,7 @@ class Tags:
         value = 0
         for shift in range(0,70,7):
             b = self.take(1)[0]
+            require(shift!=63 or b<2,'oversized integer')
             value |= (b&127)<<shift
             if b<128:
                 return -(value>>1) if value&1 else value>>1
@@ -105,6 +107,7 @@ class Tags:
 
     def values(self,key,kind,target,count,array,depth):
         start = self.pos
+        self.last_layout = dict(offset=start,kind=kind,count=count,array=array,depth=depth)
         self.budget -= count+1
         require(self.budget>=0,'value budget')
         obj = len(self.objects)-1
@@ -116,6 +119,7 @@ class Tags:
             size = SIZES[kind]
             if array and kind==4:
                 components = self.number()
+                self.last_layout['components'] = components
                 require(1<=components<=4,'invalid vector component count')
                 size = 4*components
                 details['components'] = components
@@ -126,6 +130,7 @@ class Tags:
         elif kind==2:
             if array:
                 width = self.number()
+                self.last_layout['integer_width'] = width
                 require(width in (4,8),'invalid integer storage width')
                 details['integer_width'] = width
                 start = self.pos
@@ -157,7 +162,7 @@ class Tags:
             if n or count>=32 or re.search('index|indices|material|subpart',key,re.I):
                 require(len(self.arrays)<16384,'array budget')
                 self.arrays.append(dict(object=obj,member=key,kind=kind,count=count,
-                                        start=start,end=self.pos,coordinate_starts=n,**details))
+                                        start=start,end=self.pos,coordinate_starts=n,depth=depth,**details))
 
     def paths(self):
         paths = []
@@ -204,7 +209,8 @@ class Tags:
             else:
                 raise ValueError('tag budget')
         except ValueError as exc:
-            report['stop'] = str(exc)
+            report.update(stop=str(exc),last_layout=self.last_layout,last_class=self.schema[-1]['name'] if self.schema else None,
+                          object_type=self.objects[-1],class_count=len(self.schema))
         interesting = re.compile('Mesh|Shape|Material|Physics|RigidBody|Collid|Surface|Storage|Triangle',re.I)
         report.update(version=self.version,sdk=self.sdk,subpart_fields=self.subparts,offset=self.pos,last_member=self.last,
                       classes=[s for s in self.schema if interesting.search(s['name'])][:64],
@@ -212,6 +218,7 @@ class Tags:
                       arrays=sorted(self.arrays,key=lambda a:(-a['coordinate_starts'],-a['count']))[:64])
         # Name array owners and link paths only after validating all references.
         if report['complete']:
+            report['physics_path_count_capped'] = len(report['physics_to_mesh_paths'])==24
             for field in report['arrays']:
                 field['owner'] = self.objects[field['object']]
             report['mesh_links'] = [[i,self.objects[i],key,j,self.objects[j]]
