@@ -4,6 +4,7 @@ param(
     [string]$DataRoot = 'H:\DC-Track-Test',
     [string]$Trial = 'H:\DC-Track-Test\work\road-trial-b99fdu63',
     [string]$Game = 'H:\ws-c68eb0ceaa\out\DriveClubGame.diagnostics.exe',
+    [switch]$AiCrest,
     [switch]$Offline
 )
 $ErrorActionPreference = 'Stop'
@@ -27,6 +28,23 @@ New-Item -ItemType Directory -Path $Tools -ErrorAction Stop | Out-Null
 try {
     Add-Type -AssemblyName System.IO.Compression.FileSystem
     [Net.ServicePointManager]::SecurityProtocol = $OriginalTls -bor [Net.SecurityProtocolType]::Tls12
+    if ($AiCrest) {
+        $Info.stage = 'CLANG64 crest diagnostics build'
+        $Source = (Resolve-Path -LiteralPath (Join-Path $PSScriptRoot '..\..')).Path
+        $Name = Split-Path -Leaf $Source
+        if ($Source -cnotmatch '^H:\\ws-[a-f0-9]{10}$' -or $Offline) {
+            throw 'Use -AiCrest only from the fresh fixed-format H: worktree'
+        }
+        $Game = Join-Path $Source 'out\DriveClubGame.diagnostics.exe'
+        if (Test-Path -LiteralPath $Game) { throw 'Expected fresh build directory' }
+        $OldSystem = $env:MSYSTEM
+        try {
+            $env:MSYSTEM = 'CLANG64'
+            & 'H:\MSYS2\usr\bin\bash.exe' -lc "cd /h/$Name && MSYS2_ROOT=/h/MSYS2 BB_DIAGNOSTICS=ON bash build.sh"
+            if ($LASTEXITCODE -ne 0) { throw "See $Source\out\gpu-diagnostics-build.log" }
+        } finally { $env:MSYSTEM = $OldSystem }
+        $Info.build = (Get-FileHash -Algorithm SHA256 -LiteralPath $Game).Hash.ToLowerInvariant()
+    }
     $Info.stage = 'wheel tag library'
     Get-RoadDependency 'https://files.pythonhosted.org/packages/20/12/38679034af332785aac8774540895e234f4d07f7545804097de4b666afd8/packaging-25.0-py3-none-any.whl' '29572ef2b1f17581046b3a2227d5c611fb25ec70ca1ba8554b24b0e69331a484' $Library
     $HostPython = Get-Command python.exe -CommandType Application -ErrorAction SilentlyContinue | Select-Object -First 1
@@ -52,6 +70,7 @@ try {
     [IO.File]::WriteAllText($Diagnostic, ($Info | ConvertTo-Json -Depth 6))
     Write-Host 'Verified isolated CPython x64 and Capstone 5.0.6'
     $Options = @('--data-root',$DataRoot,'--trial',$Trial,'--environment',$Diagnostic)
+    if ($AiCrest) { $Options += @('--ai-exe-sha256',$Info.build) }
     if (!$Offline) { $Options += @('--exe',$Game) }
     & $Python -I (Join-Path $PSScriptRoot 'road_compare.py') @Options
     if ($LASTEXITCODE -ne 0) { throw 'Comparison stopped. Return the printed evidence.zip even on failure.' }

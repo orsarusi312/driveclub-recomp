@@ -16,7 +16,7 @@
 typedef struct DcTrackProbeGate {
     uint64_t state, vehicle, last_us;
     unsigned epoch, samples;
-    bool exhausted;
+    bool exhausted, near_crest;
 } DcTrackProbeGate;
 enum { DC_TRACK_PROBE_NONE, DC_TRACK_PROBE_SAMPLE, DC_TRACK_PROBE_RELEASE, DC_TRACK_PROBE_LIMIT };
 
@@ -28,12 +28,13 @@ static inline int dc_track_probe_due(DcTrackProbeGate *g, uint64_t state, uint64
     }
     if (!state || !vehicle) {
         bool had=g->state!=0;
-        g->state=g->vehicle=0;
+        g->state=g->vehicle=0; g->near_crest=false;
         return had ? DC_TRACK_PROBE_RELEASE : DC_TRACK_PROBE_NONE;
     }
     const bool changed=state!=g->state || vehicle!=g->vehicle;
-    if (changed) { ++g->epoch; g->state=state; g->vehicle=vehicle; }
-    if (!changed && now>=g->last_us && now-g->last_us<DC_TRACK_PROBE_INTERVAL_US) return DC_TRACK_PROBE_NONE;
+    if (changed) { g->near_crest=false; ++g->epoch; g->state=state; g->vehicle=vehicle; }
+    const uint64_t interval=g->near_crest ? 40000u : DC_TRACK_PROBE_INTERVAL_US;
+    if (!changed && now>=g->last_us && now-g->last_us<interval) return DC_TRACK_PROBE_NONE;
     g->last_us=now; ++g->samples;
     return DC_TRACK_PROBE_SAMPLE;
 }
@@ -63,6 +64,12 @@ static inline bool dc_track_probe_read(DcTrackProbeRead read, void *ctx, uint64_
 static inline bool dc_track_probe_floats(const float *v, size_t n) {
     for (size_t i=0;i<n;++i) if (!isfinite(v[i])) return false;
     return true;
+}
+/* The previous checked pose selects cadence only. Include entry/exit baselines
+ * and allow for one outer interval before entering the fast window. */
+static inline bool dc_track_near_crest(const DcTrackProbeSample *s) {
+    return s->pose_valid && fabs(s->center[0]-1479.12)<85 &&
+           fabs(s->center[1]-60.59)<15 && fabs(s->center[2]-796.63)<60;
 }
 static inline void dc_track_probe_capture(DcTrackProbeRead read, void *ctx, uint64_t state, uint64_t vehicle, DcTrackProbeSample *out) {
     memset(out,0,sizeof *out);

@@ -1,5 +1,42 @@
 # External-track continuation: implementation and status
 
+## Forward crest — next test uses the game AI
+
+From a **fresh** short H: worktree with a name of the form `ws-0123456789`,
+run `tools\track_import\road_compare.ps1 -AiCrest`. This builds private
+CLANG64 diagnostics, pins the hash for both launches and uses the existing
+validated stock and trial packs. Leave game controls alone. No manual line
+matching or recorded input is needed. The existing benchmark calls
+`DriveClubTestHelpers:SwitchToAI()` at Racing and periodically clears
+UnderPlayerControl. This is a repeatable configuration without a guarantee
+of deterministic trajectories. Check the actual coverage. The stock
+pass must collect valid player poses, frames and loaded observations
+in the crest before starting the visual pass.
+
+* `BB_TRACK_PROBE_CREST=1` selects a 40 ms minimum interval after a valid
+  pose inside the local box, reverting to 500 ms outside. The 600-sample
+  process cap remains. Inspect observed near-crest cadence and callback
+  counts. Keep all existing position, speed, heading and coverage gates.
+* `BB_ROAD_DRAW` uses four read-back draw counts and a frame capture trigger
+  on approach. Each draw checks 24 indices at a specific internal offset
+  allowing a constant rebase, then the exact three XYZ values in index order
+  with signed base vertex applied. Each tested corner differs by at least
+  8 cm between packs. The existing rasterizer callback only observes direct
+  indexed recording. Up to eight lanes can check 1,024 attempts per target,
+  stopping independently on the first match per lane and target.
+  `road-signatures.json` maps slots 0 through 3 to the main draw and LOD1–3.
+  Check `stock-draws.json` and `visual-draws.json` with the frames. A positive
+  record proves sampled backing bytes at recording time. It cannot establish
+  a visible pixel, exclusive LOD, GPU completion or wheel support.
+* Offline replay of the 515fd30 reports gave a minimum same-wheel lateral
+  separation of 2.10658 m within 4 m longitudinally. Compare each wheel's
+  median height above stock at predicted rise ≥8 cm against that same
+  wheel outside ±16 m with rise ≤1 cm. Visual-run differences were
+  −3.09, −0.04, +0.05, +1.14 mm in wheel order. Only 1–2 observations
+  qualified per wheel in each region. This suggests the original grade
+  but cannot resolve suspension, alternate surfaces or cross-run differences.
+  These independent checks never promote an insufficient paired result.
+
 ## Forward crest follow-up — Windows archive from 515fd30
 
 Preserve evidence SHA256 `a1290597907a50d614ccf767fbacefff0c9d0ac688f396286180189a32f93854`.
@@ -21,7 +58,8 @@ The Capstone self-test passed and the guarded 128 KiB tyre window skipped zero b
   links, subpart sizes, coordinate array starts and separate index coverage
   in both pinned resources. Even a valid serialized path cannot identify
   runtime registration. Keep physics data unchanged.
-## Current checkpoint — Forward road, stock versus visual rise
+
+## Historical checkpoint — Forward road, stock versus visual rise
 
 The Windows offline trial at `36d1c73` passed. Preserve
 `H:\DC-Track-Test\work\road-trial-b99fdu63` and its original ZIP (SHA256
@@ -51,7 +89,7 @@ No drive, physics edit or active LOD identification occurred in this trial.
   resource is justified. The ten observed level road_data positions share
   a byte phase at 88-byte spacing or multiples thereof, consistent with a
   separate series of records. The fields and purpose are still unknown.
-* `road_tags.py` checks a bounded subset of the legacy v3 format
+* `road_tags.py` checks a bounded subset of the legacy v3/v4 format
   ([format reference](https://github.com/redstrate/Physis/blob/HEAD/src/havok/binary_tag_file_reader.rs)).
   Check version, stop position, class members, coordinate-containing array
   spans and object references. Unsupported data produces a partial report.
@@ -74,7 +112,7 @@ No drive, physics edit or active LOD identification occurred in this trial.
   writer back to the actual query and compare its returned shape/subpart
   with the serialized graph before considering any native change.
 
-### Next Windows action
+### Previous manual comparison (completed at 515fd30)
 
 Run `tools\track_import\road_compare.ps1` from the verified development
 revision. Defaults use the above archive and private pack, existing game

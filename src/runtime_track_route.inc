@@ -4,6 +4,7 @@
 static void track_probe_step(uintptr_t state, uintptr_t vehicle);
 enum { TRACK_OFF, TRACK_FFB, TRACK_PLAYER };
 static int track_source;
+static bool track_crest;
 static struct {
     unsigned ffb_calls, ffb_caller, ffb_active, player_calls, player_zero, stage[7];
     unsigned no_state, no_setup, no_drive, ready, busy;
@@ -20,6 +21,9 @@ static void track_init_once(void) {
     const char *enable=BB_DIAGNOSTIC_ENV("BB_TRACK_PROBE");
     track_source=track_route(enable,BB_DIAGNOSTIC_ENV("BB_TRACK_PROBE_SOURCE"));
     if (track_source) {
+        const char *crest=BB_DIAGNOSTIC_ENV("BB_TRACK_PROBE_CREST");
+        track_crest=track_source==TRACK_PLAYER && crest && !strcmp(crest,"1");
+        if (track_crest) printf("TrackProbePath: crest_interval_ms=40 outer_interval_ms=500\n");
         printf("TrackProbePath: source=%s schema=1\n",track_source==TRACK_PLAYER ? "player" : "ffb");
         printf("TrackProbe: enabled schema=1 interval_ms=500 max_samples=600 read_only=1 normals=unavailable\n");
     } else if (enable && !strcmp(enable,"1")) printf("TrackProbePath: invalid-source\n");

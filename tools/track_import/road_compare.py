@@ -15,6 +15,7 @@ import tempfile
 import zipfile
 
 import crest_section as crest
+import crest_lift
 import inspect_crest
 import replay_world_star
 import road_indices
@@ -87,18 +88,79 @@ def measure(data,origin,at,stock,visual):
     return values
 
 
+def grade_check(rows):
+    """Within-pass descriptives only. No interpolation, wheel pooling or matched claims."""
+    report = []
+    for i in range(4):
+        selected = [v for v in rows if v['wheel']==i and v['along_mps']>=5]
+        high = [v for v in selected if v['planned_delta_m']>=.08]
+        ref = [v for v in selected if abs(v['planned_delta_m'])<=.01 and abs(v['station_m'])>=16]
+        entry = dict(wheel=i,high=len(high),before=sum(v['station_m']<0 for v in ref),
+                     after=sum(v['station_m']>0 for v in ref))
+        if high and ref:
+            for key in ('above_stock_m','above_visual_m','load_N','along_mps','lateral_m'):
+                entry[key] = statistics.median(v[key] for v in high)-statistics.median(v[key] for v in ref)
+        report.append(entry)
+    return dict(descriptive_only=True,high_minus_outside_medians=report)
+
+
+def road_signature(target,stock,raised):
+    """Test a specific changed triangle, even when the index prefix is unmodified."""
+    before,faces = stock
+    after,indices = raised
+    require(before.keys()==after.keys() and faces==indices and 8<=len(faces)<=21845,
+            'ground topology changed or out of probe range')
+    dy = {v:after[v][1]-p[1] for v,p in before.items()}
+    require(all(after[v][::2]==p[::2] and 0<=dy[v]<=.161 for v,p in before.items()),
+            'unexpected change to ground vertices')
+    candidates = []
+    for j,face in enumerate(faces[:-7]):
+        a,b,c = (before[v] for v in face)
+        area = abs((a[0]-c[0])*(b[2]-c[2])-(b[0]-c[0])*(a[2]-c[2]))
+        if area>.001:
+            candidates.append((min(dy[v] for v in face),j))
+    height,j = max(candidates,default=(0,0))
+    require(height>=.08,'no nondegenerate high-rise triangle in '+target)
+    corners = faces[j]
+    words = b''.join(world.TRI.pack(*f) for f in faces[j:j+8]).hex()
+    def spec(points):
+        xyz = b''.join(world.XYZ.pack(*points[v]) for v in corners).hex()
+        return f'v1:16:12:3:{3*len(faces)}:{3*j}:{xyz}:{words}'
+    return dict(target=target,count=3*len(faces),index_offset=3*j,corners=corners,
+                rise_m=[dy[v] for v in corners],stock=spec(before),visual=spec(after))
+
+
+def draw_report(folder,specs):
+    log = (folder/'stderr.log').read_text(encoding='utf8',errors='replace')
+    lines = [line for line in log.splitlines() if line.startswith('RoadDraw:')]
+    matches = []
+    for line in lines:
+        if ' matched=1 ' in line:
+            fields = dict(item.split('=',1) for item in line.split()[1:] if '=' in item)
+            slot = int(fields['slot'])
+            require(0<=slot<len(specs) and int(fields['count'])==specs[slot]['count'] and
+                    int(fields['offset'])==specs[slot]['index_offset'],'unexpected RoadDraw match')
+            matches.append(dict(target=specs[slot]['target'],record=fields))
+    return dict(configured=any('configured 4 slots' in line for line in lines),
+                armed=any(line.endswith(' armed') for line in lines),matched_draws=matches,
+                visible_pixels_verified=False,lines=lines[:400])
+
+
 def pairing(before,after):
     """One-to-one, pose-gated comparisons. No claim of support or registration."""
     pairs = []
     used = set()
+    min_side = None
     for v in after:
         available = []
         for k,s in enumerate(before):
-            if k in used or s['wheel']!=v['wheel']:
+            if s['wheel']!=v['wheel']:
                 continue
             ds = abs(s['station_m']-v['station_m'])
             dl = abs(s['lateral_m']-v['lateral_m'])
-            if (ds<=4 and dl<=.6 and abs(s['along_mps']-v['along_mps'])<=3 and
+            if ds<=4 and (min_side is None or dl<min_side):
+                min_side = dl
+            if (k not in used and ds<=4 and dl<=.6 and abs(s['along_mps']-v['along_mps'])<=3 and
                     abs(math.remainder(s['heading']-v['heading'],math.tau))<=.08 and
                     min(s['along_mps'],v['along_mps'])>=5):
                 available.append((ds+3*dl,k))
@@ -117,7 +179,9 @@ def pairing(before,after):
                   if all(sign*r[k]['station_m']>=16 and abs(r[k]['planned_delta_m'])<=.01
                          for k in LABELS)]
         baseline[key] = dict(pairs=len(values),median_m=statistics.median(values) if values else None)
-    return dict(pairs=pairs,matched_high_rise_pairs=len(center),outside_rise=baseline,
+    return dict(pairs=pairs,minimum_same_wheel_lateral_within_4m=min_side,
+          independent_grade_checks=dict(stock=grade_check(before),visual=grade_check(after)),
+          matched_high_rise_pairs=len(center),outside_rise=baseline,
           coverage='paired' if enough else 'insufficient',native_collision_verified=False,
           median_wheel_delta_grade_corrected_m=statistics.median(
               r['wheel_delta_grade_corrected_m'] for r in center) if enough else None,
@@ -170,6 +234,10 @@ def archive(root):
                         'Benchmark: result ','Benchmark: done','TrackProbePath:',
                         'Runtime: replaced by mods folder: /app0/'))]
                 z.writestr(label+'/diagnostic-lines.txt',''.join(lines[:100]))
+            if (folder/'stderr.log').is_file():
+                with (folder/'stderr.log').open(encoding='utf8',errors='replace') as err:
+                    lines = [line for line in err if line.startswith('RoadDraw:')]
+                z.writestr(label+'/road-draw.txt',''.join(lines[:400]))
             frames[label] = sorted((folder/'frames').glob('output_*.png'))[:18]
             for p in frames[label]:
                 try:
@@ -188,7 +256,7 @@ def archive(root):
     print('Return:',root/'evidence.zip',flush=True)
 
 
-def run(root,data,trial,exe):
+def run(root,data,trial,exe,ai_hash=None):
     work = data/'work'
     runinfo,lift,model,main,patch = reference(trial/'evidence.zip')
     run,sign,_,selection = inspect_crest.baseline(work)
@@ -201,12 +269,14 @@ def run(root,data,trial,exe):
     require(runinfo['inputs']==run['inputs']==runner.input_hashes(base,[stock,*deps])
             and digest(tool)==run['tool'] and digest(visual)==lift['sha256'] and
             run['race']==vehicle.RACE,'pinned packs, tool or race differ')
+    race = vehicle.RACE.replace('drive=none','drive=ai') if ai_hash else vehicle.RACE
+    expected_exe = ai_hash or run['exe']
     origin = model['origin']
     at = crest.alignment(sign['samples'])
     aim = dict(center=origin,across=(at(-3)[2]-origin[2],origin[0]-at(-3)[0]),distance_m=560.)
     write_json(root/'run.json',dict(commit=subprocess.check_output(['git','rev-parse','HEAD'],
-        text=True,cwd=Path(__file__).resolve().parents[2]).strip(),trial=TRIAL_SHA,race=vehicle.RACE,
-        stock=run['inputs'][PACK],visual=lift['sha256'],graphics=run['graphics'],exe=run['exe'],
+        text=True,cwd=Path(__file__).resolve().parents[2]).strip(),trial=TRIAL_SHA,race=race,
+        stock=run['inputs'][PACK],visual=lift['sha256'],graphics=run['graphics'],exe=expected_exe,
         aim=aim,physical_edit=False))
     print('Inspecting tyre accesses in the verified guest image...',flush=True)
     tyre = wheel_fields.inspect(inputs[0],inputs[2])
@@ -220,10 +290,20 @@ def run(root,data,trial,exe):
         rows = scan(pack,*[arg for name in targets for arg in ('--target',name)])['slots']
         require(len(rows)==len(targets) and {r['target'] for r in rows}==set(targets),
                 'targeted draw readback mismatch')
+        for r in rows:
+            if r['target'] in crest_lift.TARGETS:
+                require(r['position_buffer']==crest_lift.VB and r['position_stride']==16
+                        and not r['position_half_float'],'unexpected ground stream')
         return {r['target']:world.decode(pack,r) for r in rows}
 
-    original = read(stock,[crest.GROUND,crest.MIXED])
-    raised = read(visual,[crest.GROUND])[crest.GROUND]
+    targets = crest_lift.TARGETS if ai_hash else (crest.GROUND,)
+    original = read(stock,[*targets,crest.MIXED])
+    modified = read(visual,targets)
+    raised = modified[crest.GROUND]
+    if ai_hash:
+        specs = [road_signature(t,original[t],modified[t]) for t in targets]
+        require(len({s['count'] for s in specs})==4,'ambiguous draw counts')
+        write_json(root/'road-signatures.json',specs)
     ground = original[crest.GROUND]
     require(raised[1]==ground[1] and abs(crest.height(*raised,origin)-origin[1]-.16)<.005,
             'staged crest readback differs')
@@ -239,7 +319,11 @@ def run(root,data,trial,exe):
         write_json(root/(layer+'-indices.json'),result)
     if not exe:
         return
-    runner.verify_runtime(exe,run['exe'])
+    runner.verify_runtime(exe,expected_exe)
+    if ai_hash:
+        binary = exe.read_bytes()
+        require(all(k in binary for k in (b'BB_TRACK_PROBE_CREST',b'BB_ROAD_DRAW')),
+                'fresh crest diagnostics required')
     save = work/vehicle.SAVE/'user'
     hashes = vehicle.tree_hashes(save)
     graphics = root/'graphics'
@@ -260,21 +344,35 @@ def run(root,data,trial,exe):
         local = folder/'runtime'
         local.mkdir(parents=True)
         shutil.copyfile(exe,local/vehicle.EXE)
-        runner.verify_runtime(local/vehicle.EXE,run['exe'])
+        runner.verify_runtime(local/vehicle.EXE,expected_exe)
         target = folder/'mods'/PACK
         target.parent.mkdir(parents=True)
         shutil.copyfile(pack,target)
-        print('Starting',label,'pass. Stay centred in chase view and hold a steady speed over the crest.',flush=True)
+        draws = ';'.join(s[label] for s in specs) if ai_hash else None
+        print('Starting',label,'pass.', 'Leave controls untouched.' if ai_hash else
+              'Stay centred in chase view and hold a steady speed over the crest.',flush=True)
         vehicle.launch(folder,local,inputs,save,hashes,expected,vehicle.CLANG64,graphics,
-                       run['graphics'],pack_name=PACK,capture=partial(runner.capture,aim=aim))
+                       run['graphics'],pack_name=PACK,capture=partial(runner.capture,aim=aim,road_draws=draws))
+        if ai_hash:
+            draw = draw_report(folder,specs)
+            write_json(root/(label+'-draws.json'),draw)
         samples = runner.evidence(folder)
+        if ai_hash:
+            log = (folder/'stdout.log').read_text(encoding='utf8',errors='replace')
+            require('TrackProbePath: crest_interval_ms=40' in log and
+                    any(' drive=ai ' in l for l in log.splitlines() if l.startswith('Benchmark: result ')),
+                    'AI drive or crest telemetry not confirmed')
+            require(draw['configured'] and draw['armed'],'road probe not configured or armed')
         record = json.loads((folder/'approach.json').read_text())
         passage = runner.passage(samples,aim)
         frames[label] = road_frames(record,origin,at)
         summary = world_replay.contact_summary(record)
         values = measure(record,origin,at,ground,raised)
         observations[label] = values
-        write_json(root/(label+'-pass.json'),dict(passage=passage,observations=values,frames=frames[label],contacts=summary))
+        near = [s for s in samples if math.dist(s['center'],origin)<32]
+        intervals = [(b['us']-a['us'])/1000 for a,b in zip(near,near[1:])]
+        cadence = dict(poses=len(near),median_ms=statistics.median(intervals) if intervals else None)
+        write_json(root/(label+'-pass.json'),dict(passage=passage,cadence=cadence,observations=values,frames=frames[label],contacts=summary))
         require(passage['passed_planned_coordinate'] and frames[label] and
                 any(v['planned_delta_m']>=.08 for v in values),
                 label+' missing crest coverage. Preserve reports.')
@@ -289,6 +387,7 @@ def main():
     p.add_argument('--data-root',required=True,type=Path)
     p.add_argument('--trial',required=True,type=Path)
     p.add_argument('--exe',type=Path)
+    p.add_argument('--ai-exe-sha256')
     p.add_argument('--environment',type=Path)
     opts = p.parse_args()
     data = opts.data_root.resolve()
@@ -297,7 +396,7 @@ def main():
     try:
         if opts.environment:
             shutil.copyfile(opts.environment,root/'environment.json')
-        run(root,data,opts.trial.resolve(),opts.exe)
+        run(root,data,opts.trial.resolve(),opts.exe,opts.ai_exe_sha256)
         return 0
     except (ValueError,OSError,KeyError,ImportError,subprocess.SubprocessError,zipfile.BadZipFile) as exc:
         write_json(root/'failure.json',dict(error=str(exc)[:512]))

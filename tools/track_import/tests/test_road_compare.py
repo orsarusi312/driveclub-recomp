@@ -89,3 +89,58 @@ class ComparisonTests(unittest.TestCase):
                 z.writestr('run.json',json.dumps({}))
             with self.assertRaisesRegex(ValueError,'archive differs'):
                 road.reference(file)
+
+    def test_grade_check_cannot_create_pairs(self):
+        stock = self.measure(self.record())
+        raised = self.measure(self.record(side=2.11))
+        ref = dict(raised[2],station_m=17,planned_delta_m=0,above_visual_m=.35)
+        result = road.pairing(stock,raised+[ref])
+        self.assertEqual(result['coverage'],'insufficient')
+        self.assertAlmostEqual(result['minimum_same_wheel_lateral_within_4m'],2.11)
+        entry = result['independent_grade_checks']['visual']['high_minus_outside_medians'][2]
+        self.assertEqual((entry['high'],entry['before'],entry['after']),(1,0,1))
+        self.assertAlmostEqual(entry['above_stock_m'],0)
+        self.assertAlmostEqual(entry['above_visual_m'],-.16)
+        self.assertNotIn('above_stock_m',road.grade_check(raised)['high_minus_outside_medians'][2])
+
+    def test_changed_triangle_probe_checks_order_indices_and_y_only(self):
+        before = {1:(0,0,0),5:(1,0,0),4:(0,0,1),9:(2,0,1)}
+        after = {v:(x,.15 if v!=9 else 0,z) for v,(x,y,z) in before.items()}
+        faces = [(1,4,9)]+[(4,5,1)]*8
+        report = road.road_signature('draw',(before,faces),(after,faces))
+        self.assertEqual(report['index_offset'],3)
+        self.assertEqual(report['stock'].split(':')[-1],'040005000100'*8)
+        self.assertNotEqual(report['stock'],report['visual'])
+        xyz = bytes.fromhex(report['visual'].split(':')[-2])
+        self.assertEqual(xyz,b''.join(road.world.XYZ.pack(*after[v]) for v in (4,5,1)))
+        for invalid in ((before,faces),(after,faces[::-1]),({**after,1:(2,.15,0)},faces)):
+            with self.assertRaises(ValueError):
+                road.road_signature('draw',(before,faces),invalid)
+        with tempfile.TemporaryDirectory() as tmp:
+            p = Path(tmp)
+            log = ('RoadDraw: configured 4 slots, test\nRoadDraw: lane=0 armed\n'
+                   'RoadDraw: lane=0 slot=0 count=27 offset=3 matched=1 serial=5\n')
+            (p/'stderr.log').write_text(log)
+            draw = road.draw_report(p,[report])
+            self.assertTrue(draw['armed'])
+            self.assertEqual(draw['matched_draws'][0]['target'],'draw')
+            self.assertFalse(draw['visible_pixels_verified'])
+            with self.assertRaises(ValueError):
+                road.draw_report(p,[dict(report,count=24)])
+
+    def test_road_trigger_uses_ai_and_excludes_manual_probe(self):
+        import io
+        from unittest.mock import patch
+        with tempfile.TemporaryDirectory() as tmp:
+            folder = Path(tmp)
+            with patch.object(road.subprocess,'Popen') as child:
+                child.return_value.__enter__.return_value.stdout = [
+                    b'Benchmark: racing at 2 s\n',
+                    b'TrackProbe: sample=1 epoch=1 us=40000 state=A vehicle=B pose_valid=1 center=1,2,3 heading_rad=0\n']
+                env = {}
+                road.runner.capture([],cwd=folder/'runtime',env=env,stdout=io.BytesIO(),stderr=None,
+                                    aim=dict(center=(1,2,3),distance_m=0),road_draws='four')
+                self.assertIn('drive=ai',env['BB_BENCHMARK'])
+                self.assertEqual(env['BB_TRACK_PROBE_CREST'],'1')
+                self.assertNotIn('BB_MESH_PROBE',env)
+                self.assertTrue(Path(env['BB_MESH_PROBE_TRIGGER']).exists())

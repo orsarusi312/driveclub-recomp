@@ -58,6 +58,19 @@ static void put_u64(Memory *m,size_t address,uint64_t value) { memcpy(m->bytes+a
 static void put_i(Memory *m,size_t address,int32_t value) { memcpy(m->bytes+address,&value,4); }
 int main(void) {
     test_route();
+    assert(!track_crest);
+    DcTrackProbeGate dense={0};
+    DcTrackProbeSample pose={.center={1479,61,797},.pose_valid=true};
+    assert(dc_track_probe_due(&dense,1,2,1)==DC_TRACK_PROBE_SAMPLE);
+    dense.near_crest=dc_track_near_crest(&pose);
+    assert(dc_track_probe_due(&dense,1,2,40000)==DC_TRACK_PROBE_NONE);
+    assert(dc_track_probe_due(&dense,1,2,40001)==DC_TRACK_PROBE_SAMPLE);
+    pose.pose_valid=false;
+    assert(!dc_track_near_crest(&pose));
+    pose.pose_valid=true; pose.center[0]+=100;
+    assert(!dc_track_near_crest(&pose));
+    assert(dc_track_probe_due(&dense,1,3,40002)==DC_TRACK_PROBE_SAMPLE && !dense.near_crest);
+    assert(dc_track_probe_due(&dense,1,3,80002)==DC_TRACK_PROBE_NONE);
     DcTrackProbeGate gate={0};
     assert(dc_track_probe_due(&gate,0,0,0)==DC_TRACK_PROBE_NONE);
     assert(dc_track_probe_due(&gate,1,2,100)==DC_TRACK_PROBE_SAMPLE);

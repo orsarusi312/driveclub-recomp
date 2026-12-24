@@ -1046,6 +1046,7 @@ static void track_probe_step(uintptr_t state, uintptr_t vehicle) {
     if (action==DC_TRACK_PROBE_SAMPLE) {
         DcTrackProbeSample sample;
         dc_track_probe_capture(track_probe_guest_read,NULL,state,vehicle,&sample);
+        gate.near_crest=track_crest && dc_track_near_crest(&sample);
         printf("TrackProbe: sample=%u epoch=%u us=%llu state=%p vehicle=%p pose_valid=%d center=%.6f,%.6f,%.6f heading_rad=%.6f\n",
             gate.samples,gate.epoch,(unsigned long long)stamp,(void *)state,(void *)vehicle,sample.pose_valid,
             sample.pose_valid ? sample.center[0] : 0.0,sample.pose_valid ? sample.center[1] : 0.0,

@@ -65,7 +65,7 @@ def png(raw):
     return i,dest.name
 
 
-def capture(command, *, cwd, env, stdout, stderr, aim=None, signature=None):
+def capture(command, *, cwd, env, stdout, stderr, aim=None, signature=None, road_draws=None):
     """At most 18 requests for presented game frames, driven by fresh physics samples."""
     folder = cwd.parent
     frames = folder/'frames'
@@ -77,7 +77,12 @@ def capture(command, *, cwd, env, stdout, stderr, aim=None, signature=None):
     probe = folder/'wire.trigger'
     if signature:
         env.update(BB_MESH_PROBE=signature,BB_MESH_PROBE_TRIGGER=str(probe))
-    print(f'{folder.name}: follow the road from the start. Frames are captured automatically.',flush=True)
+    if road_draws:
+        require(not signature and aim,'conflicting probe or missing crest aim')
+        env.update(BB_BENCHMARK=vehicle.RACE.replace('drive=none','drive=ai'),BB_TRACK_PROBE_CREST='1',
+                   BB_ROAD_DRAW=road_draws,BB_MESH_PROBE_TRIGGER=str(probe))
+    else:
+        print(f'{folder.name}: follow the road from the start. Frames are captured automatically.',flush=True)
     racing = False
     previous = None
     distance, last = 0., -12.
@@ -100,7 +105,7 @@ def capture(command, *, cwd, env, stdout, stderr, aim=None, signature=None):
             in_range = (distance <= 290 if aim is None else
                         abs(distance-aim['distance_m']) <= 150 and math.dist(previous,aim['center']) <= 120)
             if in_range and distance-last >= (10 if aim else 12) and not trigger.exists():
-                if signature and not requested:
+                if (signature or road_draws) and not requested:
                     probe.touch(exist_ok=False)
                 trigger.touch(exist_ok=False)
                 requested.append(dict(sample=sample['sample'],distance_m=distance))

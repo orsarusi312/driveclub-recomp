@@ -149,8 +149,35 @@ inline bool ControlSample(Control& control,bool capture,uint64_t serial,uint64_t
     control.vertices=selected; control.bytes=bytes;
     return true;
 }
-struct Config { bool enabled=false, offline=false, paired=false, spread=false; Spec spec, second; const char* trigger=nullptr;
-    const char* offline_trigger=nullptr; };
+// Separate from the contiguous vertex-prefix probe. Each entry supplies
+// an index element offset, 24 indices there and XYZ of the first triangle
+// in *index order*. The four ground draws share vertex storage.
+using RoadSpecs=std::array<Spec,4>;
+inline bool ParseRoad(std::string_view text,RoadSpecs& out) {
+    RoadSpecs specs{};
+    for(unsigned i=0;i<specs.size();++i) {
+        const auto end=text.find(';');
+        auto& s=specs[i];
+        if((end==text.npos)!=(i+1==specs.size()) || !Parse(text.substr(0,end),s) ||
+           s.stride!=16 || s.width!=12 || s.samples!=3 || s.first%3 || s.first+24>s.count) return false;
+        for(unsigned j=0;j<i;++j) if(s.count==specs[j].count) return false;
+        for(unsigned j=0;j<3;++j) {
+            if(!FiniteXYZ(s.positions.data()+12*j,12)) return false;
+            for(unsigned k=0;k<j;++k)
+                if(!std::memcmp(s.indices.data()+2*j,s.indices.data()+2*k,2)) return false;
+        }
+        if(end!=text.npos) text.remove_prefix(end+1);
+    }
+    out=specs;
+    return true;
+}
+struct Config {
+    bool road=false, enabled=false, offline=false, paired=false, spread=false;
+    RoadSpecs roads{};
+    Spec spec, second;
+    const char* trigger=nullptr;
+    const char* offline_trigger=nullptr;
+};
 inline const Config& Configuration() {
     static const Config config=[] {
         Config c;
@@ -181,6 +208,17 @@ inline const Config& Configuration() {
                 std::fputs("MeshProbe: invalid spread policy or pair; offline matching disabled\n",stderr);
             } else std::fputs("MeshProbe: spread admission; 32 windows over 90 seconds; 64 samples per count per window; compatible bindings only; no quota carry\n",stderr);
         }
+        if(const char* road=BB_DIAGNOSTIC_ENV("BB_ROAD_DRAW")) {
+            if(c.trigger || BB_DIAGNOSTIC_ENV("BB_MESH_PROBE") || BB_DIAGNOSTIC_ENV("BB_MESH_PROBE_SECOND") ||
+               BB_DIAGNOSTIC_ENV("BB_MESH_PROBE_SPREAD") || !c.offline_trigger || !*c.offline_trigger ||
+               !ParseRoad(road,c.roads)) {
+                std::fputs("RoadDraw: invalid configuration, disabled\n",stderr);
+                return Config{};
+            }
+            c.enabled=c.road=true;
+            std::fputs("RoadDraw: configured 4 slots, 1024 candidates each per lane, direct recording only\n",stderr);
+            return c;
+        }
         c.enabled=c.offline || c.trigger;
         if(c.enabled) std::fprintf(stderr,"MeshProbe: progressive-v2 enabled offline=%d control=%s; CPU backing bytes at direct draw recording, not visibility\n",
                                   int(c.offline),c.trigger ? "waiting-for-trigger-file" : "off");
@@ -201,6 +239,7 @@ struct State {
     bool offline_armed=false, offline_finished=false, offline_ended=false;
     struct Coverage { uint32_t attempts=0, readable=0, index_matches=0, matches=0; };
     std::array<Coverage,2> coverage{};
+    std::array<Coverage,4> roads{};
     struct Admission {
         uint64_t considered=0, metadata_rejected=0, quota_skipped=0;
         uint32_t windows_sampled=0, detail_logs=0, vertex_logs=0;
@@ -293,6 +332,19 @@ inline void Begin(bool indexed,uint32_t count,bool indirect=false) {
     state.indexed=indexed && !indirect; state.bound=false; state.binding_count=0; state.count=count;
     ++state.serial;
     if(indirect) ++state.indirect; else ++state.direct;
+    if(c.road) {
+        if(state.lane<8 && !state.offline_armed) {
+            const auto now=std::chrono::steady_clock::now();
+            if(now-state.poll>=std::chrono::milliseconds(200)) {
+                state.poll=now;
+                if(FILE* f=std::fopen(c.offline_trigger,"rb")) {
+                    std::fclose(f); state.offline_armed=true; state.offline_started=now;
+                    std::fprintf(stderr,"RoadDraw: lane=%u armed\n",state.lane);
+                }
+            }
+        }
+        return;
+    }
     FinishPair();
     Progress();
     const auto now=std::chrono::steady_clock::now();
@@ -314,10 +366,55 @@ inline void IndexBound(uintptr_t address,uint32_t width,uintptr_t base,uint32_t 
     if(!Configuration().enabled) return;
     state.index=address; state.index_width=width; state.index_base=base; state.index_offset=offset; state.bound=true;
 }
+inline int RoadSlot(const Config& c,const State& s) {
+    if(s.offline_armed)
+        for(unsigned i=0;i<c.roads.size();++i)
+            if(c.roads[i].count==s.count && !s.roads[i].matches && s.roads[i].attempts<1024) return int(i);
+    return -1;
+}
+inline void RecordRoad(const Config& c,State& s,uint64_t vs,uint64_t ps,Read read) {
+    const int slot=RoadSlot(c,s);
+    if(slot<0) return;
+    auto& stats=s.roads[slot]; ++stats.attempts;
+    const auto& spec=c.roads[slot];
+    int64_t delta=0;
+    Indices indices;
+    const uint64_t skip=uint64_t(spec.first)*s.index_width;
+    const Binding* match=nullptr;
+    if(s.bound && skip<=UINTPTR_MAX-s.index &&
+       ReadIndices(s.index+skip,s.index_width,24,indices,read)==Gate::Match) {
+        ++stats.readable;
+        if(IndexDelta(spec,indices,delta)) {
+            ++stats.index_matches;
+            for(unsigned i=0;i<s.binding_count;++i) {
+                const auto& b=s.bindings[i];
+                if(b.width!=12 || b.stride!=16 || !b.per_vertex) continue;
+                unsigned j=0;
+                for(;j<3;++j) {
+                    unsigned char row[12];
+                    const auto vertex=int64_t(indices.values[j])+int32_t(b.base_vertex);
+                    if(ReadVertex(b,vertex,row,read)!=Gate::Match ||
+                       std::memcmp(row,spec.positions.data()+12*j,12)) break;
+                }
+                if(j==3) { match=&b; ++stats.matches; break; }
+            }
+        }
+    }
+    if(match || !(stats.attempts & (stats.attempts-1))) {
+        auto elapsed=std::chrono::duration_cast<std::chrono::milliseconds>(
+            std::chrono::steady_clock::now()-s.offline_started).count();
+        std::fprintf(stderr,"RoadDraw: lane=%u slot=%d count=%u offset=%u attempts=%u readable=%u indices=%u matched=%u "
+            "serial=%llu ms=%lld delta=%lld index=0x%llx vertex=0x%llx base=%d vs=%llx ps=%llx\n",
+            s.lane,slot,s.count,spec.first,stats.attempts,stats.readable,stats.index_matches,stats.matches,
+            (unsigned long long)s.serial,(long long)elapsed,(long long)delta,(unsigned long long)(s.bound?s.index:0),
+            (unsigned long long)(match?match->address:0),match?int32_t(match->base_vertex):0,
+            (unsigned long long)vs,(unsigned long long)ps);
+    }
+}
 inline void Observe(const Binding& b) {
     const auto& c=Configuration();
     if(!c.enabled || !state.indexed) return;
-    const bool candidate=OfflineActive() && SpecForCount(state.count);
+    const bool candidate=c.road ? RoadSlot(c,state)>=0 : OfflineActive() && SpecForCount(state.count);
     const auto& control=state.control;
     if(!candidate && !(control.armed && !control.validated && control.attempts<4096 && state.count>=12 &&
                        (!control.captured || state.count==control.count))) return;
@@ -332,6 +429,10 @@ inline void Recorded(uint64_t vs,uint64_t ps,uint32_t count,uint32_t instances) 
     if(!s.indexed) { ++s.nonindexed; return; }
     s.indexed=false; // Never reuse this draw's state on another callback.
     if(count!=s.count) { ++s.stale_record; return; }
+    if(c.road) {
+        if(instances) RecordRoad(c,s,vs,ps,runtime_memory_read_backing);
+        return;
+    }
     const Spec* selected=SpecForCount(count);
     const Spec& spec=selected ? *selected : c.spec;
     const bool active=OfflineActive(), count_candidate=active && selected;
