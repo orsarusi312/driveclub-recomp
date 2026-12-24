@@ -47,6 +47,38 @@ int main() {
     data[52]=2; data[528]=0; record(); assert(!s.roads[0].matches);
     data[528]=2; record(); assert(s.roads[0].matches==1);
     unsigned n=reads; record(); assert(n==reads);
+    Config pair=c;
+    auto lifted=list;
+    for(size_t pos=0;pos<lifted.size();) {
+        pos=lifted.find(":3:",lifted.find(":3:",pos)+3)+3;
+        for(unsigned i=0;i<3;++i) lifted.replace(pos+8+24*i,8,"0000003e"); // +0.125
+        pos=lifted.find(';',pos);
+        if(pos==std::string::npos) break;
+    }
+    assert(ParseRoad(lifted,pair.roads));
+    assert(!RoadReferences(pair,lifted,list));
+    assert(!RoadReferences(pair,list,""));
+    auto changed=list; changed[changed.find("01000000")]='2';
+    assert(!RoadReferences(pair,changed,list));
+    assert(RoadReferences(pair,list,list));
+    State d=s;
+    d.roads={};
+    auto compare=[&]{RecordRoad(pair,d,1,2,runtime_memory_read_backing);};
+    compare();
+    assert(d.compare[0].stock==1 && d.compare[0].control==1 && !d.roads[0].matches);
+    data[519]=0x3e;
+    compare();
+    assert(d.compare[0].stock==1 && d.compare[0].xz==2 && !d.roads[0].matches);
+    data[535]=data[551]=0x3e;
+    d.bindings[0].size=32;
+    compare(); assert(d.compare[0].outside==1 && !d.roads[0].matches);
+    d.bindings[0].size=48;
+    pair.roads[0].indices[46]=1; // control passes, primary window diverges
+    compare(); assert(!d.roads[0].matches);
+    pair.roads[0].indices[46]=0;
+    compare(); assert(d.roads[0].matches==1);
+    n=reads; compare(); assert(n==reads);
+    data[519]=data[535]=data[551]=0;
     s.count=33; record(); assert(s.roads[1].matches==1);
     s.count=36; s.roads[2].attempts=1024; record(); assert(!s.roads[2].matches);
     s.count=39; s.index_width=4;

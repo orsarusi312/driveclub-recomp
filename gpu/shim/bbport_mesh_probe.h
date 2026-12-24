@@ -173,11 +173,36 @@ inline bool ParseRoad(std::string_view text,RoadSpecs& out) {
 }
 struct Config {
     bool road=false, enabled=false, offline=false, paired=false, spread=false;
-    RoadSpecs roads{};
+    RoadSpecs roads{},reference{},anchors{};
+    bool compare=false;
     Spec spec, second;
     const char* trigger=nullptr;
     const char* offline_trigger=nullptr;
 };
+// The anchor is the exact 24-index window and stock positions that matched on
+// the earlier AI drive. Its XZ check tolerates a Y-only edit at that offset.
+inline bool RoadReferences(Config& c,std::string_view stock,std::string_view anchors) {
+    RoadSpecs refs{},control{};
+    if(!ParseRoad(stock,refs) || !ParseRoad(anchors,control)) return false;
+    for(unsigned i=0;i<4;++i) {
+        const auto& a=c.roads[i];
+        const auto& b=refs[i];
+        if(a.count!=b.count || a.count!=control[i].count || a.first!=b.first ||
+           a.indices!=b.indices) return false;
+        for(unsigned j=0;j<36;j+=12) {
+            if(std::memcmp(&a.positions[j],&b.positions[j],4) ||
+               std::memcmp(&a.positions[j+8],&b.positions[j+8],4)) return false;
+            float before,after;
+            std::memcpy(&before,&b.positions[j+4],4);
+            std::memcpy(&after,&a.positions[j+4],4);
+            if(!(after-before>=.08f && after-before<=.161f)) return false;
+        }
+    }
+    c.reference=refs;
+    c.anchors=control;
+    c.compare=true;
+    return true;
+}
 inline const Config& Configuration() {
     static const Config config=[] {
         Config c;
@@ -215,6 +240,15 @@ inline const Config& Configuration() {
                 std::fputs("RoadDraw: invalid configuration, disabled\n",stderr);
                 return Config{};
             }
+            const char* refs=BB_DIAGNOSTIC_ENV("BB_ROAD_REFERENCE");
+            const char* anchors=BB_DIAGNOSTIC_ENV("BB_ROAD_ANCHOR");
+            if(refs || anchors) {
+                if(!refs || !anchors || !RoadReferences(c,refs,anchors)) {
+                    std::fputs("RoadDraw: invalid comparison, disabled\n",stderr);
+                    return Config{};
+                }
+                std::fputs("RoadPair: enabled same-draw comparison\n",stderr);
+            }
             c.enabled=c.road=true;
             std::fputs("RoadDraw: configured 4 slots, 1024 candidates each per lane, direct recording only\n",stderr);
             return c;
@@ -240,6 +274,10 @@ struct State {
     struct Coverage { uint32_t attempts=0, readable=0, index_matches=0, matches=0; };
     std::array<Coverage,2> coverage{};
     std::array<Coverage,4> roads{};
+    struct Comparison {
+        unsigned anchor_indices=0,control=0,compatible=0,failed=0,outside=0,stock=0,xz=0,logged=0;
+    };
+    std::array<Comparison,4> compare{};
     struct Admission {
         uint64_t considered=0, metadata_rejected=0, quota_skipped=0;
         uint32_t windows_sampled=0, detail_logs=0, vertex_logs=0;
@@ -372,6 +410,82 @@ inline int RoadSlot(const Config& c,const State& s) {
             if(c.roads[i].count==s.count && !s.roads[i].matches && s.roads[i].attempts<1024) return int(i);
     return -1;
 }
+inline bool RoadIndices(const State& s,const Spec& spec,Indices& indices,Read read) {
+    const uint64_t skip=uint64_t(spec.first)*s.index_width;
+    return s.bound && skip<=UINTPTR_MAX-s.index &&
+           ReadIndices(s.index+skip,s.index_width,24,indices,read)==Gate::Match;
+}
+struct RoadSample {
+    std::array<uint32_t,9> xyz{};
+    unsigned stock=0,raised=0,xz=0;
+};
+inline Gate SampleCorners(const Binding& b,const Indices& indices,const Spec& stock,
+                          const Spec& raised,RoadSample& result,Read read) {
+    if(b.width!=12 || b.stride!=16 || !b.per_vertex || indices.size<3) return Gate::Format;
+    for(unsigned j=0;j<3;++j) {
+        auto* row=result.xyz.data()+3*j;
+        auto g=ReadVertex(b,int64_t(indices.values[j])+int32_t(b.base_vertex),row,read);
+        if(g!=Gate::Match) return g;
+        const auto* before=stock.positions.data()+12*j;
+        if(!std::memcmp(row,before,4) && !std::memcmp(row+2,before+8,4)) result.xz|=1u<<j;
+        if(!std::memcmp(row,before,12)) result.stock|=1u<<j;
+        if(!std::memcmp(row,raised.positions.data()+12*j,12)) result.raised|=1u<<j;
+    }
+    return Gate::Match;
+}
+// One sample of each corner for both hypotheses. A partial index match or
+// a control at another offset can never turn into a positive draw match.
+inline const Binding* CompareRoad(const Config& c,State& s,int slot,const Indices& indices,
+                                  int mismatch,int64_t delta,Read read) {
+    auto& counts=s.compare[slot];
+    Indices anchor;
+    int64_t control_delta=0;
+    bool valid=RoadIndices(s,c.anchors[slot],anchor,read) &&
+               IndexDelta(c.anchors[slot],anchor,control_delta);
+    if(!valid && mismatch!=-1) return nullptr;
+    if(valid) ++counts.anchor_indices;
+    unsigned best=0;
+    const Binding* selected=nullptr;
+    RoadSample sample{};
+    bool control=false,stock=false,raised=false;
+    for(unsigned i=0;i<s.binding_count;++i) {
+        const auto& b=s.bindings[i];
+        if(b.width!=12 || b.stride!=16 || !b.per_vertex) continue;
+        ++counts.compatible;
+        RoadSample a{},v{};
+        const bool anchored=valid &&
+            SampleCorners(b,anchor,c.anchors[slot],c.anchors[slot],a,read)==Gate::Match && a.xz==7;
+        control|=anchored;
+        auto g=SampleCorners(b,indices,c.reference[slot],c.roads[slot],v,read);
+        if(g!=Gate::Match) {
+            if(g==Gate::Read) ++counts.failed;
+            else ++counts.outside;
+            continue;
+        }
+        const bool original=mismatch==-1 && v.stock==7;
+        const bool modified=mismatch==-1 && v.raised==7;
+        stock|=original;
+        raised|=modified;
+        const unsigned score=1+16*modified+8*original+4*(v.xz==7)+2*anchored;
+        if(score>best) { best=score; sample=v; selected=&b; }
+    }
+    counts.control+=control;
+    counts.stock+=stock;
+    counts.xz+=sample.xz==7;
+    const unsigned kind=raised?1u:stock?2u:sample.xz==7?4u:control?8u:16u;
+    if(!(counts.logged&kind)) {
+        counts.logged|=kind;
+        const Binding empty{};
+        const auto& b=selected?*selected:empty;
+        const auto& p=sample.xyz;
+        std::fprintf(stderr,"RoadPair: lane=%u slot=%d serial=%llu mismatch=%d delta=%lld anchor_indices=%d anchor_delta=%lld anchor_xz=%d bindings=%u sampled=%d vb=0x%llx size=%llu base=%d offset=%u format=%u actual=%u,%u,%u stock_mask=%u visual_mask=%u xz_mask=%u xyz_bits=%08x,%08x,%08x,%08x,%08x,%08x,%08x,%08x,%08x\n",
+            s.lane,slot,(unsigned long long)s.serial,mismatch,(long long)delta,int(valid),(long long)control_delta,
+            int(control),s.binding_count,int(selected!=nullptr),(unsigned long long)b.address,(unsigned long long)b.size,
+            int32_t(b.base_vertex),b.offset,b.format,indices.values[0],indices.values[1],indices.values[2],
+            sample.stock,sample.raised,sample.xz,p[0],p[1],p[2],p[3],p[4],p[5],p[6],p[7],p[8]);
+    }
+    return raised?selected:nullptr;
+}
 inline void RecordRoad(const Config& c,State& s,uint64_t vs,uint64_t ps,Read read) {
     const int slot=RoadSlot(c,s);
     if(slot<0) return;
@@ -379,13 +493,16 @@ inline void RecordRoad(const Config& c,State& s,uint64_t vs,uint64_t ps,Read rea
     const auto& spec=c.roads[slot];
     int64_t delta=0;
     Indices indices;
-    const uint64_t skip=uint64_t(spec.first)*s.index_width;
     const Binding* match=nullptr;
-    if(s.bound && skip<=UINTPTR_MAX-s.index &&
-       ReadIndices(s.index+skip,s.index_width,24,indices,read)==Gate::Match) {
+    const auto prior=s.compare[slot].logged;
+    if(RoadIndices(s,spec,indices,read)) {
         ++stats.readable;
-        if(IndexDelta(spec,indices,delta)) {
-            ++stats.index_matches;
+        const int mismatch=IndexMismatch(spec,indices,delta);
+        if(mismatch==-1) ++stats.index_matches;
+        if(c.compare) {
+            match=CompareRoad(c,s,slot,indices,mismatch,delta,read);
+            if(match) ++stats.matches;
+        } else if(mismatch==-1) {
             for(unsigned i=0;i<s.binding_count;++i) {
                 const auto& b=s.bindings[i];
                 if(b.width!=12 || b.stride!=16 || !b.per_vertex) continue;
@@ -400,7 +517,12 @@ inline void RecordRoad(const Config& c,State& s,uint64_t vs,uint64_t ps,Read rea
             }
         }
     }
-    if(match || !(stats.attempts & (stats.attempts-1))) {
+    if(match || prior!=s.compare[slot].logged || !(stats.attempts & (stats.attempts-1))) {
+        if(c.compare) {
+            const auto& v=s.compare[slot];
+            std::fprintf(stderr,"RoadCounts: lane=%u slot=%d attempts=%u anchor_indices=%u anchor_xz=%u compatible_bindings=%u read_fail=%u outside=%u xyz_xz=%u stock=%u visual=%u\n",
+                s.lane,slot,stats.attempts,v.anchor_indices,v.control,v.compatible,v.failed,v.outside,v.xz,v.stock,stats.matches);
+        }
         auto elapsed=std::chrono::duration_cast<std::chrono::milliseconds>(
             std::chrono::steady_clock::now()-s.offline_started).count();
         std::fprintf(stderr,"RoadDraw: lane=%u slot=%d count=%u offset=%u attempts=%u readable=%u indices=%u matched=%u "
