@@ -1,6 +1,86 @@
 # External-track continuation: implementation and status
 
-## Forward crest — next test uses the game AI
+## Forward crest — reuse the stock AI pass and move the visual trial
+
+The Windows capture at `a581755104db812319ec103fb13c332c74977a35` is the
+stock reference. Keep `work/road-compare-6nv_t5y4/evidence.zip` unchanged
+(SHA256 `8866731d1caa66409752068402b2b5d34a379a0472793b8f756923fc34c9a5bb`).
+The stock AI race exited 0 with 139 poses, 556 wheel observations and 556
+weighted contacts. All four **stock** ground signatures matched during draw
+recording. The coverage stop prevented the modified launch. At the old
+peak, the car centre was roughly 4.82 m to one side of a 2.5 m half-width.
+A local straight-line fit to 20 consecutive poses within 20 m gives a
+signed offset of -4.813 m, slope 0.01586 and maximum residual 0.049 m.
+This supports relocation within the same four draws. The previous 16 cm
+pack remains a separate baseline.
+
+### Single next experiment
+
+Use `tools/track_import/road_compare.ps1 -Realign` from a clean detached
+worktree. Keep the existing `H:\ws-0132fcc403\out\DriveClubGame.diagnostics.exe`,
+original extractions, TC2000 evidence, crest evidence, cloned-save source and
+`work/road-trial-b99fdu63`. No build, manual steering, or second stock pass.
+Dependencies are checked against pinned hashes before extraction. A fresh
+`work/road-compare-*/evidence.zip` is the return artifact even on rejection.
+
+* Fit geometry to the archived drive before launch. Measure the actual
+  wheel XYZ without moving observations. Keep the 32 m length, 5 m core
+  and cosine shoulder blend. Try heights 16, 14, 12, 10 cm in that order,
+  lateral biases 0, +0.5, -0.5, +1, -1 m and shifts 0, -2, -4, -6 m in
+  the original station convention (-4 is the previous peak station).
+* Reject missing or ambiguous heights, shared position rows, changed
+  identities, raised Y beyond stored draw bounds, failed 99-point checks
+  or profile/inter-draw errors over 40 mm. Require a high triangle per
+  draw, two loaded samples per wheel at or above 8 cm predicted lift on
+  every draw and outside references on both sides. Only a validated
+  private copy with Y-only differences and complete readback can launch.
+* Inspect `alignment.json`, `lift.json`, `visual-draws.json`, previews,
+  `measurement.json` and per-pass reports independently. A recorded
+  modified triangle does not imply visible pixels. Matching still requires
+  the same wheel, at most 4 m longitudinal, 0.6 m lateral, 3 m/s speed
+  and 0.08 rad heading difference, minimum 5 m/s and one-to-one pairs.
+  Stock frames are archived previews. Wheel Y and load are observables,
+  not suspension travel or native hit coordinates.
+
+### Serialized collision and the physical trial gate
+
+Both complete v4 reports (hk_2013.1.0-r1) trace physics data 3 → system 4
+→ body 50 → MOPP tree 51 → extended mesh 52 → triangle storage 53.
+These are tagfile object numbers. The main resource is `000a8d7dfa09480a`
+and the patch resource is `000a8fafc3a5c9e7`. Storage 53 contains 2,323
+three-component vertices, 18,140 packed integers consistent with 4,535
+four-word records and 4,535 material index bytes. The fourth word remains
+uninterpreted. Mesh 52 has 4,535 welding entries. In each report the
+candidate has 1,174 grade faces, 1,727 shared edges, zero nonmanifold edges
+in the selection, five matching anchor faces and one connected component
+covering 66/66 original probes within 0.258 mm. These probes precede the
+AI relocation. No inference of registration follows from the fit.
+
+The new read-only audit requires the direct 51.code → 54 link to the
+39,370-byte MOPP program, which the old mesh link filter omitted.
+Compare `world-body.json`, `patch-body.json` and `providers.json` for
+field values and hashes of coordinates, indices, material indices, welding
+and code. The wheel reports predict candidate triangle ordinals and
+material indices at recorded XZ in storage coordinates. Preserve ambiguity
+at edges. Neither the triangle ordinal nor a material byte is a verified
+contact key. The proposal reports simulate displaced vertices only in
+memory. Check actual transform fields, bounds, grade agreement, connectivity
+and overlaps before considering a cooked shape. `main-read.json` covers
+the loose main payload only, with a 64-event limit. It cannot determine
+registration or exclude the packed patch provider.
+
+The six tyre-field groups include bulk loads at `0x8007c09d0`. No group
+demonstrates the contact producer. The next physics requirement is a
+specific registered body/shape and hit key in the wheel query linked to
+one provider. If serialized meshes are identical, coordinates alone cannot
+choose one. Preserve the registration and unload lifetime, material mapping
+and collision filters. A physical variant requires rebuilt acceleration,
+welding and bounds or a verified native shape construction/registration
+interface. Moving the entire body also moves unrelated faces. Editing only
+vertex Y under stale MOPP code could miss contacts. Keep this visual-only
+pass as the separate control for a future physical variant.
+
+## Historical setup — first stock AI capture
 
 From a **fresh** short H: worktree with a name of the form `ws-0123456789`,
 run `tools\track_import\road_compare.ps1 -AiCrest`. This builds private

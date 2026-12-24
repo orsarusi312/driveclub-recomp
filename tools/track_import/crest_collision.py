@@ -1,0 +1,187 @@
+# SPDX-License-Identifier: GPL-2.0-or-later
+"""Read-only, exact Forward physics subpart audit. Never serialize a collider."""
+from collections import Counter
+import hashlib
+import json
+import math
+import mmap
+import re
+import struct
+
+import contact_geometry as cg
+import crest_lift
+import crest_section as crest
+from road_tags import Tags
+from track_import import require
+from world_support import vertical_gaps
+
+WORLD = '000a8d7dfa09480a'
+PATCH = '000a8fafc3a5c9e7'
+CHAIN = ((3,'systems',4),(4,'rigidBodies',50),(50,'shape',51),
+         (51,'childShape',52),(52,'meshstorage',53),(51,'code',54))
+CLASSES = {3:'hkpPhysicsData',4:'hkpPhysicsSystem',50:'hkpRigidBody',51:'hkpMoppBvTreeShape',
+           52:'evoExtendedMeshShape',53:'evoExtendedMeshShapeevoTriangleSubpartStorage',54:'hkpMoppCode'}
+
+
+def decode(raw):
+    """Object numbers only apply to the two pinned payloads."""
+    metadata = []
+    def observe(obj,key,kind,count,start,end,values):
+        if obj not in CLASSES or not re.search(
+                'aabb|transform|strid|extrusion|radius|offset|numVert|numTri|filterInfo|userData|'
+                'typeAndFlags|friction|restitution|weldingType|flipAlternate|motionType|shapeInfo',key,re.I):
+            return
+        if 3<=kind<=7 and 0<end-start<=64:
+            values = list(struct.unpack('<%df'%((end-start)//4),raw[start:end]))
+            if not all(math.isfinite(x) for x in values):
+                values = []
+        if values and len(metadata)<128:
+            metadata.append(dict(object=obj,member=key,count=count,first=values))
+    reader = Tags(raw,[],observe)
+    tags = reader.parse()
+    require(tags['complete'] and tags['version']==4 and tags['sdk']=='hk_2013.1.0-r1'
+            and not tags['trailing_bytes'],'tag walk differs')
+    require(len(reader.objects)>54 and all(reader.objects[i]==c for i,c in CLASSES.items())
+            and all((key,j) in reader.links[i] for i,key,j in CHAIN),'physics chain differs')
+    arrays = {}
+    def field(obj,key,count,kind):
+        f, = [x for x in reader.arrays if x['object']==obj and x['member']==key]
+        require(f['count']==count and f['kind']==kind,'unexpected '+key)
+        first,end = f['start'],f['end']
+        arrays[key] = dict(start=first,end=end,count=count,
+                           sha256=hashlib.sha256(raw[first:end]).hexdigest())
+        if kind==2:
+            reader.pos = first
+            values = [reader.number() for _ in range(count)]
+            require(reader.pos==end,'packed array size mismatch')
+            return values
+        return raw[first:end]
+    xyz = field(53,'vertices',2323,4)
+    require(len(xyz)==2323*12,'unexpected vertex storage')
+    pts = list(struct.iter_unpack('<3f',xyz))
+    require(all(math.isfinite(c) and abs(c)<100000 for p in pts for c in p),'invalid coordinates')
+    words = field(53,'indices32',18140,2)
+    faces = [tuple(words[i:i+3]) for i in range(0,len(words),4)]
+    require(all(0<=v<len(pts) for face in faces for v in face),'corner outside subpart')
+    materials = field(53,'materialIndices',4535,1)
+    field(52,'weldingInfo',4535,2)
+    field(54,'data',39370,1)
+    info = dict(chain=CHAIN,classes=CLASSES,fields=metadata,arrays=arrays,
+                fourth_word_histogram=Counter(words[3::4]).most_common(12),
+                material_histogram=Counter(materials).most_common(32),
+                runtime_registration_verified=False,physical_edit=False)
+    return info,pts,faces,materials
+
+
+def predict(mesh,observations):
+    """Storage-space vertical intersections only. Keep ambiguous edges explicit."""
+    _,points,faces,materials = mesh
+    rows = []
+    gaps = []
+    for w in observations:
+        hits = list(vertical_gaps(points,faces,w['position']))
+        candidates = []
+        for h in hits[:8]:
+            i = h['face']
+            delta = h['wheel_minus_visual_y']-w['above_stock_m']
+            candidates.append(dict(triangle=i,vertices=faces[i],material_index=materials[i],
+                                   stock_minus_candidate_m=delta))
+        if len(hits)==1:
+            gaps.append(candidates[0]['stock_minus_candidate_m'])
+        rows.append(dict(sample=w['sample'],wheel=w['wheel'],position=w['position'],
+                         intersections=len(hits),first=candidates))
+    return dict(rows=rows,unique_stock_minus_candidate_m=cg.distribution(gaps),
+                runtime_hit_verified=False,shape_key_mapping_verified=False)
+
+
+def preview(mesh,at,shift,peak,ground,observations):
+    """Evaluate the proposed Y changes on decoded coordinates in RAM only."""
+    info,pts,faces,materials = mesh
+    x,y,z = at(shift)
+    fx,_,fz = at(shift+1)
+    fx,fz = fx-x,fz-z
+    moved = list(pts)
+    edits = set()
+    for i,(px,py,pz) in enumerate(pts):
+        d = (px-x)*fx+(pz-z)*fz
+        side = (px-x)*fz-(pz-z)*fx
+        dy = crest_lift.profile(d,side,0,peak)
+        if dy and abs(py-(y-.34+.04*(d+shift)))<1:
+            moved[i]=(px,py+dy,pz)
+            edits.add(i)
+    local = {i:f for i,f in enumerate(faces) if any(v in edits for v in f)}
+    labels,edges = cg.components(local,pts)
+    probes = []
+    for d in range(-16,17):
+        for side in (-.85,.85):
+            px,py,pz = at(d+shift,side)
+            query = (px,py-.34+.04*(d+shift),pz)
+            probes.append((d,(px,crest.height(*ground,query),pz)))
+    height = max(p[1] for p in pts)
+    # Interpret an explicit mesh AABB only in storage coordinates. Its
+    # containment does not certify any MOPP node or the runtime broad phase.
+    bounds = {m['member']:m['first'] for m in info.get('fields',[]) if m['object']==52}
+    limits = None
+    if 'aabbCenter' in bounds and 'aabbHalfExtents' in bounds:
+        c,h = bounds['aabbCenter'],bounds['aabbHalfExtents']
+        if len(c)>=3 and len(h)>=3 and min(h[:3])>=0:
+            def outside(points):
+                return sum(any(abs(p[j]-c[j])>h[j] for j in range(3)) for p in points)
+            limits = dict(stock_outside=outside(pts),proposed_outside=outside(moved))
+    report = dict(hypothetical_only=True,storage_aabb=limits,mopp_validated=False,affected_vertices=len(edits),affected_faces=len(local),
+                  above_stored_vertex_max=sum(moved[i][1]>height for i in edits),
+                  materials=Counter(materials[i] for i in local),shared_edges=edges[2],
+                  nonmanifold_edges=sum(n for k,n in edges.items() if k>2),
+                  original_grade=cg.coverage(pts,local,labels,probes))
+    gaps,errors,indices = [],[],Counter()
+    for w in observations:
+        if w['planned_delta_m']<.08:
+            continue
+        p = w['position']
+        hits = list(vertical_gaps(pts,faces,p))
+        raised = list(vertical_gaps(moved,faces,p))
+        if len(hits)!=1 or len(raised)!=1 or hits[0]['face']!=raised[0]['face']:
+            continue
+        face = hits[0]['face']
+        indices[materials[face]]+=1
+        gap = hits[0]['wheel_minus_visual_y']
+        gaps.append(gap-w['above_stock_m'])
+        errors.append(gap-raised[0]['wheel_minus_visual_y']-w['planned_delta_m'])
+    report.update(high_samples=sum(w['planned_delta_m']>=.08 for w in observations),
+                  unique_hit_materials=indices,stock_visual_minus_candidate_m=cg.distribution(gaps),
+                  proposed_lift_minus_visual_lift_m=cg.distribution(errors))
+    return report
+
+
+def trace_span(pack,cmd,raw):
+    """Confirm the main provider's absolute span against both TOC and payload."""
+    with pack.open('rb') as f, mmap.mmap(f.fileno(),0,access=mmap.ACCESS_READ) as data:
+        offset = data.find(raw[:24])
+        require(offset>=0 and data[offset:offset+len(raw)]==raw,'main physics bytes differ')
+    row = json.loads(cmd('rpk','locate',pack,str(offset)))['resource']
+    require(row and row['id']==WORLD and row['offset']==offset and row['size']==len(raw)
+            and row['payload_id_matches_toc'],'main physics TOC mismatch')
+    return offset
+
+
+def read_coverage(lines,info,offset):
+    """Count distinct bytes observed per serialized field, including split reads."""
+    spans = []
+    for line in lines:
+        m = re.search(r'RpkTrace: id=(\w+) file-offset=(\d+) resource-offset=(\d+) bytes=(\d+)',line)
+        if m and m[1]==WORLD:
+            absolute,start,n = map(int,m.groups()[1:])
+            require(absolute==offset+start,'unexpected trace offset')
+            spans.append((start,start+n))
+    def covered(field):
+        first,end = field['start'],field['end']
+        size = 0
+        for lo,hi in sorted(spans):
+            size += max(0,min(hi,end)-max(lo,first))
+            first = max(hi,first)
+        return dict(observed=size,size=end-field['start'])
+    return dict(provider=WORLD,reads=len(spans),limit_reached=len(spans)>=64,
+                trace_enabled=any("RpkTrace: enabled path=" in l for l in lines),
+                header_verified=any('header=verified' in l and WORLD in l for l in lines),
+                fields={k:covered(f) for k,f in info['arrays'].items()},
+                registration_verified=False)

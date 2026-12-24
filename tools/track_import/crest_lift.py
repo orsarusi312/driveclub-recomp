@@ -95,10 +95,11 @@ def simulate(surface,at,shift,peak):
     return edits,values
 
 
-def choose(surfaces,at):
+def choose(surfaces,at,*,peaks=(.16,.14,.12,.10),accept=None):
     require(set(surfaces)==set(TARGETS),'all four ground draws required')
     failures = Counter()
-    for peak in (.16,.14,.12,.10):
+    for peak in peaks:
+        require(peak in (.16,.14,.12,.10),"unsupported crest height")
         for shift in (0,-2,-4,-6):
             try:
                 plans = {name:simulate(s,at,shift,peak) for name,s in surfaces.items()}
@@ -109,7 +110,10 @@ def choose(surfaces,at):
                 require(max(errors.values())<=.04,'profile error >40 mm')
                 require(spread<=.04,'inter-draw lift difference >40 mm')
                 require(min(v[49] for _,v in plans.values())>=.75*peak,'insufficient midpoint lift')
-                return {k:e for k,(e,_) in plans.items()},dict(peak_m=peak,shift_m=shift,
+                edits = {k:e for k,(e,_) in plans.items()}
+                if accept:
+                    accept(edits,shift)
+                return edits,dict(peak_m=peak,shift_m=shift,
                        max_profile_errors_m=errors,max_inter_draw_delta_m=spread,
                        sampled_xz_per_draw=99,earlier_rejections=failures)
             except ValueError as exc:
@@ -142,6 +146,11 @@ def stage(pack,out,rows,draws,samples,scan,verify,*,readback=None):
     report.update(staged=False,installed=False,physical_edit=False,visual_verified=False)
     if plans is None:
         return report
+    return stage_plan(pack,out,rows,draws,plans,report,scan,verify,readback)
+
+
+def stage_plan(pack,out,rows,draws,plans,report,scan,verify,readback):
+    require(set(plans)==set(TARGETS),'all four ground edits required')
     edits = changes(rows,plans)
     world.write_edits(pack,out,edits)
     verify(out)

@@ -4,6 +4,7 @@ param(
     [string]$DataRoot = 'H:\DC-Track-Test',
     [string]$Trial = 'H:\DC-Track-Test\work\road-trial-b99fdu63',
     [string]$Game = 'H:\ws-c68eb0ceaa\out\DriveClubGame.diagnostics.exe',
+    [switch]$Realign,
     [switch]$AiCrest,
     [switch]$Offline
 )
@@ -18,7 +19,15 @@ $OriginalTls = [Net.ServicePointManager]::SecurityProtocol
 $Info = [ordered]@{ system = $null; isolated = $null; stage = 'setup' }
 function Get-RoadDependency([string]$Url, [string]$Hash, [string]$Destination) {
     $Zip = Join-Path $Tools ($Hash + '.zip')
-    Invoke-WebRequest -UseBasicParsing -Uri $Url -OutFile $Zip -TimeoutSec 120
+    # Reuse only a previously downloaded, hash-verified archive. Never run
+    # the interpreter or libraries in an earlier experiment directory.
+    $Cached = Get-ChildItem -LiteralPath $Work -Directory -Filter 'road-tools-*' |
+        ForEach-Object { Join-Path $_.FullName ($Hash + '.zip') } |
+        Where-Object { (Test-Path -LiteralPath $_ -PathType Leaf) -and
+            (Get-FileHash -LiteralPath $_ -Algorithm SHA256).Hash -eq $Hash } |
+        Select-Object -First 1
+    if ($Cached) { Copy-Item -LiteralPath $Cached -Destination $Zip }
+    else { Invoke-WebRequest -UseBasicParsing -Uri $Url -OutFile $Zip -TimeoutSec 120 }
     if ((Get-FileHash -LiteralPath $Zip -Algorithm SHA256).Hash -ne $Hash) {
         throw "Download checksum mismatch for $Zip"
     }
@@ -28,6 +37,11 @@ New-Item -ItemType Directory -Path $Tools -ErrorAction Stop | Out-Null
 try {
     Add-Type -AssemblyName System.IO.Compression.FileSystem
     [Net.ServicePointManager]::SecurityProtocol = $OriginalTls -bor [Net.SecurityProtocolType]::Tls12
+    if ($Realign -and $AiCrest) { throw 'Realign uses the existing verified diagnostics' }
+    if ($Realign) {
+        $Game = 'H:\ws-0132fcc403\out\DriveClubGame.diagnostics.exe'
+        $Control = Join-Path $Work 'road-compare-6nv_t5y4\evidence.zip'
+    }
     if ($AiCrest) {
         $Info.stage = 'CLANG64 crest diagnostics build'
         $Source = (Resolve-Path -LiteralPath (Join-Path $PSScriptRoot '..\..')).Path
@@ -71,6 +85,7 @@ try {
     Write-Host 'Verified isolated CPython x64 and Capstone 5.0.6'
     $Options = @('--data-root',$DataRoot,'--trial',$Trial,'--environment',$Diagnostic)
     if ($AiCrest) { $Options += @('--ai-exe-sha256',$Info.build) }
+    if ($Realign) { $Options += @('--realign',$Control) }
     if (!$Offline) { $Options += @('--exe',$Game) }
     & $Python -I (Join-Path $PSScriptRoot 'road_compare.py') @Options
     if ($LASTEXITCODE -ne 0) { throw 'Comparison stopped. Return the printed evidence.zip even on failure.' }

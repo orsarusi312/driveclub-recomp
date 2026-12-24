@@ -65,13 +65,14 @@ def png(raw):
     return i,dest.name
 
 
-def capture(command, *, cwd, env, stdout, stderr, aim=None, signature=None, road_draws=None):
+def capture(command, *, cwd, env, stdout, stderr, aim=None, signature=None, road_draws=None, trace_physics=False):
     """At most 18 requests for presented game frames, driven by fresh physics samples."""
     folder = cwd.parent
     frames = folder/'frames'
     frames.mkdir()
     trigger = frames/'next'
-    env.pop('BB_RPK_TRACE_FILE',None)
+    if not trace_physics:
+        env.pop('BB_RPK_TRACE_FILE',None)
     env.update(BB_TRACK_PROBE='1', BB_TRACK_PROBE_SOURCE='player',
                BB_FRAME_DUMP_TRIGGER=str(trigger), BB_DUMP_DIR=str(frames))
     probe = folder/'wire.trigger'

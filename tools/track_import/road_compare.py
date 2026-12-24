@@ -16,6 +16,9 @@ import zipfile
 
 import crest_section as crest
 import crest_lift
+import crest_ai
+import crest_collision as collision
+import world_support
 import inspect_crest
 import replay_world_star
 import road_indices
@@ -83,7 +86,7 @@ def measure(data,origin,at,stock,visual):
                 continue
             values.append(dict(sample=s['sample'],wheel=i,station_m=along,lateral_m=side,
                 heading=s['heading_rad'],along_mps=speed,load_N=wheel[key]['load_N'],
-                wheel_y_m=p[1],above_stock_m=p[1]-y0,above_visual_m=p[1]-y1,
+                position=p,wheel_y_m=p[1],above_stock_m=p[1]-y0,above_visual_m=p[1]-y1,
                 planned_delta_m=y1-y0))
     return values
 
@@ -218,7 +221,7 @@ def nearest_frames(frames):
 
 
 def archive(root):
-    """Only runner reports, selected log lines, previews and two full-size frame pairs."""
+    """Reports, log excerpts, previews and up to two pairs at available resolutions."""
     frames = {}
     with zipfile.ZipFile(root/'evidence.zip','x',zipfile.ZIP_DEFLATED) as z:
         for path in sorted(root.glob('*.json')):
@@ -236,7 +239,7 @@ def archive(root):
                 z.writestr(label+'/diagnostic-lines.txt',''.join(lines[:100]))
             if (folder/'stderr.log').is_file():
                 with (folder/'stderr.log').open(encoding='utf8',errors='replace') as err:
-                    lines = [line for line in err if line.startswith('RoadDraw:')]
+                    lines = [line for line in err if line.startswith(('RoadDraw:','RpkTrace:'))]
                 z.writestr(label+'/road-draw.txt',''.join(lines[:400]))
             frames[label] = sorted((folder/'frames').glob('output_*.png'))[:18]
             for p in frames[label]:
@@ -319,8 +322,14 @@ def run(root,data,trial,exe,ai_hash=None):
         write_json(root/(layer+'-indices.json'),result)
     if not exe:
         return
+    play(root,work,exe,expected_exe,run,inputs,stock,visual,lift,aim,specs if ai_hash else None,
+         origin,at,ground,raised)
+
+
+def play(root,work,exe,expected_exe,run,inputs,stock,visual,lift,aim,specs,origin,at,ground,raised,
+         stock_reference=None):
     runner.verify_runtime(exe,expected_exe)
-    if ai_hash:
+    if specs:
         binary = exe.read_bytes()
         require(all(k in binary for k in (b'BB_TRACK_PROBE_CREST',b'BB_ROAD_DRAW')),
                 'fresh crest diagnostics required')
@@ -339,7 +348,11 @@ def run(root,data,trial,exe,ai_hash=None):
     require(digest(graphics/'global.rpk')==run['graphics'],'unexpected graphics provider')
     require(shutil.disk_usage(root).free>2*stock.stat().st_size+6*1024**3,'insufficient free space')
     observations,frames = {},{}
-    for label,pack,expected in [('stock',stock,run['inputs'][PACK]),('visual',visual,lift['sha256'])]:
+    passes = [('stock',stock,run['inputs'][PACK]),('visual',visual,lift['sha256'])]
+    if stock_reference:
+        observations['stock'],frames,trace,body,offset = stock_reference
+        passes = passes[1:]
+    for label,pack,expected in passes:
         folder = root/label
         local = folder/'runtime'
         local.mkdir(parents=True)
@@ -348,16 +361,22 @@ def run(root,data,trial,exe,ai_hash=None):
         target = folder/'mods'/PACK
         target.parent.mkdir(parents=True)
         shutil.copyfile(pack,target)
-        draws = ';'.join(s[label] for s in specs) if ai_hash else None
-        print('Starting',label,'pass.', 'Leave controls untouched.' if ai_hash else
+        draws = ';'.join(s[label] for s in specs) if specs else None
+        print('Starting',label,'pass.', 'Leave controls untouched.' if specs else
               'Stay centred in chase view and hold a steady speed over the crest.',flush=True)
+        if stock_reference:
+            (folder/'trace.txt').write_bytes(trace.encode('ascii'))
         vehicle.launch(folder,local,inputs,save,hashes,expected,vehicle.CLANG64,graphics,
-                       run['graphics'],pack_name=PACK,capture=partial(runner.capture,aim=aim,road_draws=draws))
-        if ai_hash:
+                       run['graphics'],pack_name=PACK,capture=partial(runner.capture,aim=aim,road_draws=draws,
+                       trace_physics=bool(stock_reference)))
+        if stock_reference:
+            lines = (folder/'reads.txt').read_text(encoding='utf8').splitlines()
+            write_json(root/'main-read.json',collision.read_coverage(lines,body,offset))
+        if specs:
             draw = draw_report(folder,specs)
             write_json(root/(label+'-draws.json'),draw)
         samples = runner.evidence(folder)
-        if ai_hash:
+        if specs:
             log = (folder/'stdout.log').read_text(encoding='utf8',errors='replace')
             require('TrackProbePath: crest_interval_ms=40' in log and
                     any(' drive=ai ' in l for l in log.splitlines() if l.startswith('Benchmark: result ')),
@@ -380,6 +399,115 @@ def run(root,data,trial,exe,ai_hash=None):
     comparison = pairing(observations['stock'],observations['visual'])
     write_json(root/'measurement.json',comparison)
     print('Wheel coverage:',comparison['coverage'],'Review the frames independently.')
+    return observations['visual']
+
+
+def realign(root,data,trial,exe,control):
+    """One visual launch, using the earlier hashed AI capture as the only stock pass."""
+    work = data/'work'
+    baseline,record = crest_ai.control(control,root)
+    source,_,_,main,patch = reference(trial/'evidence.zip')
+    sign,_,_,selection = inspect_crest.baseline(work)
+    prior = road_trial.recorded(work)
+    base = work/'visual-recovery'
+    stock = base/PACK
+    tool = data/'out/dcmod.exe'
+    deps = [base/'global.rpk',base/'worlds/canada_common.rpk']
+    inputs = vehicle.read_inputs(work/vehicle.PAIR/'launch.cmd')
+    flags = ('--update',inputs[3],'--base',inputs[4])
+    update = '@'+selection['patch_pack']
+    def unchanged():
+        require(baseline['trial']==TRIAL_SHA and baseline['stock']==sign['inputs'][PACK]
+                and baseline['graphics']==sign['graphics'] and
+                baseline['race']==vehicle.RACE.replace('drive=none','drive=ai') and
+                source['inputs']==sign['inputs']==prior['run']['inputs']==runner.input_hashes(base,[stock,*deps])
+                and digest(tool)==sign['tool']==prior['run']['dcmod']
+                and digest(inputs[0])==vehicle.BOOT_HASH and digest(inputs[2])==vehicle.PATCH_HASH,
+                'AI inputs differ')
+    unchanged()
+    if exe:
+        runner.verify_runtime(exe,crest_ai.EXE_SHA)
+    line,fit = crest_ai.fit(baseline['aim'],record)
+    write_json(root/'alignment.json',fit)
+    cmd = partial(dc,tool,vehicle.child_env(vehicle.CLANG64))
+    scan,verify = runner.pack_tools(cmd,deps)
+    verify(stock)
+    report = scan(stock)
+    rows = report['slots']
+    by_name = {r['target']:r for r in rows}
+    require(report['reported_slots']==report['scanned_slots']==len(rows)==len(by_name)==runner.SLOT_COUNT,
+            'incomplete stock sharing report')
+    competing = {r['id'] for r in world_support.inventory(cmd,update,flags)}
+    draws = {}
+    for t in crest_lift.TARGETS:
+        ref, = [r for r in prior['wheel-surfaces']['sign_draws'] if r['target']==t]
+        crest_lift.validate(by_name[t],rows,competing,ref)
+        draws[t] = world.decode(stock,by_name[t])
+    ground = draws[crest.GROUND]
+    # Decode both original tagfiles before visual preflight, so a geometry
+    # rejection still returns the body, material and MOPP comparison.
+    meshes = {}
+    provider = {}
+    for label,old,src,opts in [('world',main,stock,()),('patch',patch,update,flags)]:
+        def audit(row,raw):
+            expected = collision.WORLD if label=='world' else collision.PATCH
+            require(row['id']==old['id']==expected and hashlib.sha256(raw).hexdigest()==old['sha256'],
+                    'physics payload changed')
+            if label=='world':
+                provider.update(offset=collision.trace_span(stock,cmd,raw),size=len(raw))
+            meshes[label] = collision.decode(raw)
+            return dict(sha256=old['sha256'],**meshes[label][0])
+        result, = road_resources.extract(cmd,src,opts,{old['id']},{},analyze=audit)
+        write_json(root/(label+'-body.json'),result)
+    first,second = (m[0] for m in meshes.values())
+    provider.update(equal_array_bytes={key:f['sha256']==second['arrays'][key]['sha256']
+                                     for key,f in first['arrays'].items()},
+                    equal_observed_fields=first['fields']==second['fields'],active_provider=None)
+    write_json(root/'providers.json',provider)
+    # Record the measured corridor even if no four-draw placement fits.
+    corridor = measure(record,line(-4),line,ground,ground)
+    for label,mesh in meshes.items():
+        write_json(root/(label+'-stock-wheels.json'),collision.predict(mesh,corridor))
+    print('Testing the recorded AI wheels against the four ground draws...',flush=True)
+    axis,edits,lift = crest_ai.plan(draws,rows,line,record,measure,road_signature)
+    write_json(root/'lift.json',lift)
+    require(edits,'no common validated AI placement; see lift.json')
+    require(shutil.disk_usage(root).free>3*stock.stat().st_size+6*1024**3,'insufficient free space')
+    visual = root/'private'/PACK
+    modified = {}
+    crest_lift.stage_plan(stock,visual,rows,draws,edits,lift,scan,verify,modified)
+    unchanged()
+    write_json(root/'lift.json',lift)
+    shift = lift['shift_m']
+    origin,at = crest_ai.frame(axis,shift,ground)
+    aim = dict(center=origin,across=(at(-3)[2]-origin[2],origin[0]-at(-3)[0]),distance_m=560.)
+    specs = [road_signature(t,draws[t],modified[t]) for t in crest_lift.TARGETS]
+    require(len({s['count'] for s in specs})==4,'ambiguous ground draw counts')
+    write_json(root/'road-signatures.json',specs)
+    stock_obs = measure(record,origin,at,ground,modified[crest.GROUND])
+    require({v['wheel'] for v in stock_obs if v['planned_delta_m']>=.08}==set(range(4)),
+            'reference wheels outside staged crest')
+    for label,mesh in meshes.items():
+        write_json(root/(label+'-proposal.json'),collision.preview(
+            mesh,axis,shift,lift['peak_m'],ground,stock_obs))
+    info = dict(commit=subprocess.check_output(['git','rev-parse','HEAD'],text=True,
+        cwd=Path(__file__).resolve().parents[2]).strip(),control=crest_ai.CONTROL_SHA,
+        race=baseline['race'],stock=baseline['stock'],visual=lift['sha256'],exe=crest_ai.EXE_SHA,
+        graphics=sign['graphics'],aim=aim,stock_replayed_offline=True,physical_edit=False)
+    write_json(root/'run.json',info)
+    frames = {'stock':road_frames(record,origin,at)}
+    write_json(root/'stock-pass.json',dict(observations=stock_obs,frames=frames['stock'],
+        replayed=True,images='prior previews',contacts=world_replay.contact_summary(record)))
+    if not exe:
+        return
+    offset,size = provider['offset'],provider['size']
+    trace = f'rpk-trace-v1\n/app0/{PACK}\n{collision.WORLD} {offset} {size}\n'
+    print('Offline preflight passed. Reusing stock capture. One visual AI drive.',flush=True)
+    observed = play(root,work,exe,crest_ai.EXE_SHA,sign,inputs,stock,visual,lift,aim,specs,
+                    origin,at,ground,modified[crest.GROUND],
+                    stock_reference=(stock_obs,frames,trace,first,offset))
+    for label,mesh in meshes.items():
+        write_json(root/(label+'-visual-wheels.json'),collision.predict(mesh,observed))
 
 
 def main():
@@ -388,6 +516,7 @@ def main():
     p.add_argument('--trial',required=True,type=Path)
     p.add_argument('--exe',type=Path)
     p.add_argument('--ai-exe-sha256')
+    p.add_argument('--realign',type=Path)
     p.add_argument('--environment',type=Path)
     opts = p.parse_args()
     data = opts.data_root.resolve()
@@ -396,7 +525,10 @@ def main():
     try:
         if opts.environment:
             shutil.copyfile(opts.environment,root/'environment.json')
-        run(root,data,opts.trial.resolve(),opts.exe,opts.ai_exe_sha256)
+        if opts.realign:
+            realign(root,data,opts.trial.resolve(),opts.exe,opts.realign)
+        else:
+            run(root,data,opts.trial.resolve(),opts.exe,opts.ai_exe_sha256)
         return 0
     except (ValueError,OSError,KeyError,ImportError,subprocess.SubprocessError,zipfile.BadZipFile) as exc:
         write_json(root/'failure.json',dict(error=str(exc)[:512]))

@@ -17,7 +17,8 @@ SIZES = {1:1,3:4,4:16,5:32,6:48,7:64}
 
 
 class Tags:
-    def __init__(self, data, hits):
+    def __init__(self, data, hits, observe=None):
+        self.observe = observe
         self.data = data
         self.pos = 24
         self.hits = sorted(hits)
@@ -150,10 +151,14 @@ class Tags:
             self.record(self.fields[target],count,array,depth+1)
             return
         elif kind==10:
-            for _ in range(count):
-                self.string(False)
+            for i in range(count):
+                value = self.string(False)
+                if self.observe and key=='name' and i==0 and value:
+                    sample.append(value[:128])
         else:
             raise ValueError('unsupported member type')
+        if self.observe:
+            self.observe(obj,key,kind,count,start,self.pos,sample)
         if (sample and len(self.subparts)<128 and
                 re.search('numVert|numTri|stride|material|subpart|indexType|shapeKey',key,re.I)):
             self.subparts.append(dict(object=obj,member=key,count=count,first=sample))
