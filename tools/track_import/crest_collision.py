@@ -76,8 +76,11 @@ def decode(raw,record=None):
 
 
 
-def route_predictions(reader,raw,record):
-    """Project the archived loaded wheels onto explicit storage triangles only.
+def route_predictions(reader,raw,record,*,geometry_only=()):
+    """Project loaded wheels. Explicit zero-load XZ checks have a separate output.
+
+    No unloaded point can enter hits or the loaded count. The optional
+    points go through the same bounds, triangle and ambiguity checks.
 
     Check for a natural control where the providers differ. No guessed shape
     keys, registration, or application of undocumented instance transforms.
@@ -90,6 +93,19 @@ def route_predictions(reader,raw,record):
               if w['load_N']>0 and (w['sample'],w['wheel']) in contacts}
     require(0<len(wheels)<=2400,'unexpected route coverage')
     result = dict(loaded=len(wheels),skipped=[],bodies=[],hits={},runtime_hit_verified=False)
+    checks = {}
+    if geometry_only:
+        require(len(geometry_only)<=2,'too many geometric control points')
+        for k in geometry_only:
+            label = '%d/%d'%k
+            rows = [w for w in record['wheels'] if (w['sample'],w['wheel'])==k]
+            require(len(rows)==1 and rows[0]['load_N']==0 and k not in wheels,
+                    f'{label} expected one zero-load wheel for geometric projection')
+            p = rows[0]['position']
+            require(len(p)==3 and all(math.isfinite(x) for x in p),f'{label} invalid position')
+            checks[label] = dict(position=p,load_N=0,contact_eligible=False,hits=[])
+            wheels[k] = p
+        result['geometry_only'] = checks
     def child(i,key,cls):
         j, = [ref for k,ref in reader.links[i] if k==key]
         require(reader.objects[j]==cls,'unexpected '+key)
@@ -133,7 +149,10 @@ def route_predictions(reader,raw,record):
                 materials = payload('materialIndices')
                 for k,p in nearby.items():
                     for h in vertical_gaps(pts,faces,p):
-                        row = result['hits'].setdefault('%d/%d'%k,dict(kinds=sorted(contacts[k]),hits=[]))
+                        label = '%d/%d'%k
+                        row = checks.get(label)
+                        if row is None:
+                            row = result['hits'].setdefault(label,dict(kinds=sorted(contacts[k]),hits=[]))
                         i = h['face']
                         row['hits'].append(dict(body=body,face=i,material=materials[i],
                                                 y=p[1]-h['wheel_minus_visual_y']))

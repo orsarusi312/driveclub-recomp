@@ -54,32 +54,72 @@ def inspect_tables(raw):
     return reader,tables
 
 
-def choose_material(tables,route,visual=None):
-    """Use the split-surface stock sample to nominate a key, never copy local ordinals."""
+def split_telemetry(stock,visual):
+    """Verify the raw split observations independently of stored projections."""
+    result = {}
+    for sample,data in ((120,stock),(121,visual)):
+        for i,kind in enumerate((4,0,4,0)):
+            label = f'{sample}/{i}'
+            wheels = [w for w in data['wheels'] if (w['sample'],w['wheel'])==(sample,i)]
+            require(len(wheels)==1,f'{label} expected one wheel, found {len(wheels)}')
+            load = wheels[0]['load_N']
+            require(math.isfinite(load) and load>=0,f'{label} invalid load {load}')
+            require(load>0 or (sample==121 and i in (0,2)),
+                    f'{label} split control requires positive load, got {load} N')
+            reports = [c for c in data['weighted_contacts']
+                       if (c['sample'],c['wheel'])==(sample,i) and c['weight']>0]
+            # Even an unloaded wheel can retain a surface report. Check the
+            # pinned capture's identity without using that report as a contact.
+            require(len(reports)==1 and .99<=reports[0]['weight']<=1 and reports[0]['kind']==kind,
+                    f'{label} expected one unambiguous archived kind {kind} report at {load} N')
+            result[label] = dict(load_N=load,reported_kind=kind,weight=reports[0]['weight'],
+                                 contact_eligible=load>0)
+    return result
+
+
+def check_split(route,sample,telemetry):
+    for wheel in range(4):
+        label = f'{sample}/{wheel}'
+        obs = telemetry[label]
+        loaded = obs['load_N']>0
+        group = 'hits' if loaded else 'geometry_only'
+        other = 'geometry_only' if loaded else 'hits'
+        require(label not in route.get(other,{}),f'{label} unexpected {other} entry at {obs["load_N"]} N')
+        row = route.get(group,{}).get(label)
+        prefix = f'{label} {group} at {obs["load_N"]} N'
+        require(row is not None,f'{prefix} missing projection')
+        hits = row['hits']
+        require(len(hits)==1,f'{prefix} expected one projection, found {len(hits)}')
+        h = hits[0]
+        index = 2 if wheel in (0,2) else 3
+        require(h['body']==35 and h['material']==index,
+                f'{prefix} expected body 35 material {index}, got {h}')
+        if loaded:
+            require(row['kinds']==[obs['reported_kind']],f'{prefix} inconsistent surface kind')
+        else:
+            require(sample==121 and wheel in (0,2) and obs['load_N']==row['load_N']==0
+                    and row['contact_eligible'] is False,f'{prefix} invalid geometric control')
+        if sample==120:
+            require(h['face']==(1894,4770,1897,5566)[wheel],f'{prefix} stock face differs')
+
+
+def choose_material(tables,route,visual,telemetry):
+    """Nominate from the loaded stock split. Require geometric corroboration."""
+    check_split(route,120,telemetry)
     source,target = tables[35],tables[50]
-    for wheel,(face,index,kind) in enumerate(((1894,2,4),(4770,3,0),(1897,2,4),(5566,3,0))):
-        row = route['hits']['120/'+str(wheel)]
-        require(row['kinds']==[kind] and len(row['hits'])==1 and
-                (row['hits'][0]['body'],row['hits'][0]['face'],row['hits'][0]['material'])
-                ==(35,face,index),'natural split control differs')
     key = source['userData'][2]
     require(source['userData'].count(key)==1 and target['userData'].count(key)==1,
-            'split control has no unique equivalent in crest table')
+            f'split material key {key} has no unique equivalent in crest table')
     new = target['userData'].index(key)
     require(new!=3 and source['filterInfo'][2]==target['filterInfo'][new]==target['filterInfo'][3]==-1,
             'same material or incompatible filter')
-    if visual is not None:
-        for wheel in (0,2):
-            row = visual['hits']['121/'+str(wheel)]
-            require(row['kinds']==[4] and len(row['hits'])==1
-                    and row['hits'][0]['body']==35 and row['hits'][0]['material']==2,
-                    'split material did not reproduce on both controls')
-    controls = (route,visual) if visual is not None else (route,)
-    for row in (r for data in controls for r in data['hits'].values()):
-        if len(row['hits'])==1:
-            h = row['hits'][0]
-            if h['body'] in tables and tables[h['body']]['userData'][h['material']]==key:
-                require(row['kinds']==[4],'conflicting natural material observation')
+    check_split(visual,121,telemetry)
+    for data in (route,visual):
+        for label,row in data['hits'].items():
+            if len(row['hits'])==1:
+                h = row['hits'][0]
+                if h['body'] in tables and tables[h['body']]['userData'][h['material']]==key:
+                    require(row['kinds']==[4],f'{label} conflicting loaded observation for key {key}')
     return new
 
 

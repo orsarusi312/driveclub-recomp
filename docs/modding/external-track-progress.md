@@ -31,12 +31,41 @@ projections distinguished providers by local index or >2 mm grade. Neither
 byte coverage nor projection identifies a runtime body. The player hook
 observes downstream weighted surface kinds without a query or shape key.
 
-The split control at stock sample 120 has kind 4 on wheels 0 and 2 over
-body 35 faces 1894 and 1897, local material 2. Wheels 1 and 3 show kind 0
-over local material 3. The patch visual pass also reports kind 4 on the
-left at sample 121. Require a unique equivalent userData value in storage
-53 with unchanged filterInfo before testing a small face assignment on the
-crest. A material ordinal alone cannot identify an equivalent surface.
+### Contact preflight corrected after zero-load split
+
+Windows run `road-contact-motpeu69` at `00d5677a9b270b4bf78432aacf019f3db3ca1fbd`
+stopped before staging or gameplay. The seven-file archive SHA256 is
+`78bb257acd11f4cf7d744b4c03c8797fa0904a1dffbba26082e47a48776fb196`.
+The loaded-only route map correctly omitted wheels 0 and 2 at visual
+sample 121. The selector incorrectly required both entries and raised
+`KeyError('121/0')`. Replaying the archived observation rows reproduces
+the baseline exactly with 54 approach, 16 crest and 24 exit pairs.
+The crest has four pairs per wheel, the exit six per wheel.
+
+| Capture | Wheels 0 and 2 | Wheels 1 and 3 | Role |
+|---|---|---|---|
+| Stock 120 | 1008.372 and 2105.218 N, kind 4 | 4691.984 and 5207.029 N, kind 0 | Loaded split on body 35, faces 1894/1897 versus 4770/5566 |
+| Patch visual 121 | Both 0 N, reported kind 4 at weight 1 | 3909.257 and 5280.813 N, kind 0 | Left positions available for geometry only. Right wheels project to body 35 faces 4774/4766 |
+
+An earlier AI capture (`d3d021fd…`) also reports kind 4 on wheel 2
+under 2159.761 N at XZ distance 0.193 m from stock 120/2. This is
+corroborating telemetry only. It supplies no runtime shape key.
+
+The loaded stock split nominates body 35, material 2. The new
+`materials.json` evidence shows that storage 38 and storage 53 each
+have exactly one key 63593, both at index 2 with filter -1. Their tables
+have different orders. Body 50's original crest index 3 maps to 63505.
+The table join supports testing 3 → 2. It cannot establish active
+provider ownership. The 37 selected faces are unchanged.
+
+The corrected selector verifies raw loads and weighted reports. Only
+the two zero-load visual positions get separate `geometry_only` records.
+They contribute nothing to loaded counts, contact votes or wheel pairs.
+The old archive lacks their projections. Require each to have one
+consistent geometric intersection on body 35 material 2 on the local
+patch. Missing, conflicting or ambiguous projections stop preflight.
+Review `materials.json` (including `split_telemetry` and `geometry_only`)
+and `failure.json` for the sample, wheel, stage and reason on failure.
 
 ### Exact next step — one automatic AI contact test
 
@@ -50,11 +79,10 @@ One AI pass runs with a fresh user clone, 40 ms crest telemetry, no frame
 readbacks and no draw probes. No diagnostics build is required.
 
 1. Decode the original v4 payload, verify the TOC span and stored hashes,
-   and check both storage tables and shape references. Require both
-   split controls, a unique shared material key, unchanged filter -1,
-   distinct target index and no contrary observations. The five values
-   observed in storage 53 are 63489, 63545, 63593, 63505 and 63561.
-   Storage 38's table still needs the local RPK. No fallback guessing.
+   and check both storage tables and shape references. Require the
+   loaded stock split, visual spatial checks, a unique shared material
+   key, unchanged filter -1, distinct target index and no contrary
+   loaded observations. Revalidate both tables from the pinned RPK.
 2. The archived body-50 projections give 37 distinct faces in the
    ±7 m window. Recompute on the local data with unique route hits.
    Reject non-asphalt control observations, large triangles outside

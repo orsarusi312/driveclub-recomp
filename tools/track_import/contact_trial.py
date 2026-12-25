@@ -85,9 +85,12 @@ def trial(root,data):
     require(mesh[0]['arrays']==body['arrays'],'subpart layout changed')
     reader,tables = contact.inspect_tables(raw)
     aim = run['aim']
-    visual_route = collision.route_predictions(reader,raw,visual)
+    telemetry = contact.split_telemetry(stock,visual)
+    unloaded = [(121,i) for i in (0,2) if not telemetry[f'121/{i}']['contact_eligible']]
+    visual_route = collision.route_predictions(reader,raw,visual,geometry_only=unloaded)
     split = {k:v for k,v in visual_route['hits'].items() if k.startswith('121/')}
     write_json(root/'materials.json',dict(tables=tables,visual_split=split,
+        split_telemetry=telemetry,geometry_only=visual_route.get('geometry_only',{}),
         stock_split={k:v for k,v in body['route']['hits'].items() if k.startswith('120/')},
         arrays=body['arrays'],chain=body['chain']))
     before = contact.observations(stock,body['route'],aim)
@@ -102,14 +105,15 @@ def trial(root,data):
     baseline = contact.comparison(before,base,faces)
     write_json(root/'baseline.json',baseline)
     require(baseline['status']=='no_observed_switch','extended baseline incomplete or inconsistent')
-    new = contact.choose_material(tables,body['route'],visual_route)
+    new = contact.choose_material(tables,body['route'],visual_route,telemetry)
     field = body['arrays']['materialIndices']
     edits = contact.edits(field,raw,offset,faces,new)
     plan = dict(commit=subprocess.check_output(['git','rev-parse','HEAD'],text=True,
                     cwd=Path(__file__).resolve().parents[2]).strip(),
                 reference=REFERENCE,stock=run['control'],exe=run['exe'],race=run['race'],
                 patch=PATCH_PACK,source=run['visual'],resource=collision.PATCH,offset=offset,
-                storage=53,old=3,new=new,faces=faces,file_offsets=[p for p,_ in edits],
+                storage=53,old=3,new=new,material_key=tables[50]['userData'][new],
+                filter_info=tables[50]['filterInfo'][new],faces=faces,file_offsets=[p for p,_ in edits],
                 geometry_changed=False,aim=aim)
     write_json(root/'plan.json',plan)
     require(shutil.disk_usage(root).free>source.stat().st_size+6*1024**3,'insufficient space')
@@ -183,8 +187,12 @@ def main():
         trial(root,data)
         return 0
     except (ValueError,OSError,LookupError,subprocess.SubprocessError,zipfile.BadZipFile) as exc:
-        write_json(root/'failure.json',dict(error=str(exc)[:512]))
-        print('Stopped:',exc,file=sys.stderr)
+        message = f'missing required field {exc}' if isinstance(exc,KeyError) else str(exc)
+        stage = ('runtime' if (root/'contact/stdout.log').exists() else
+                 'staging' if (root/'plan.json').exists() else 'preflight')
+        write_json(root/'failure.json',dict(error=message[:512],stage=stage,
+                                           exception=type(exc).__name__))
+        print(f'Stopped during {stage}:',message,file=sys.stderr)
         return 1
     finally:
         road.archive(root,labels=('contact',))
