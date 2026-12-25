@@ -167,7 +167,7 @@ def telemetry(log, valid):
                 racing_counts=counts, player_confirmed=PLAYER_SOURCE in log and PLAYER_INSTALLED in log)
 
 
-def evidence(folder):
+def racing_data(folder):
     log = (folder/'stdout.log').read_text(encoding='utf-8',errors='replace')
     samples, surfaces, wheels = [], [], []
     for line in log.partition('Benchmark: racing at ')[2].splitlines():
@@ -186,13 +186,18 @@ def evidence(folder):
     write_json(folder/'telemetry.json',status)
     print(f"{folder.name}: {status['reason']}, poses={len(samples)}, wheels={len(wheels)}, "
           f"weighted contacts={len(surfaces)}",flush=True)
+    return dict(samples=samples,wheels=wheels,weighted_contacts=surfaces),status
+
+
+def evidence(folder):
+    data,status = racing_data(folder)
+    samples = data['samples']
     requests = json.loads((folder/'requests.json').read_text())
     for raw in sorted((folder/'frames').glob('output_*.raw')):
         i,name = png(raw)
         require(i < len(requests), 'unpaired frame index')
         requests[i]['image'] = name
-    write_json(folder/'approach.json',dict(samples=samples,requests=requests,wheels=wheels,
-                                           weighted_contacts=surfaces))
+    write_json(folder/'approach.json',dict(data,requests=requests))
     require(samples and status['player_confirmed'], status['reason']+'; see telemetry.json and stdout.log')
     require(sum('image' in r for r in requests) >= 4, 'insufficient presented frames; preserve approach.json')
     return samples

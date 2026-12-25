@@ -1,6 +1,43 @@
 # External-track continuation: implementation and status
 
-## Forward crest — same-draw comparison and update ownership
+## Forward patch rendering confirmed — contact assignment test pending
+
+Keep the Windows run at `5e070fd285246f1beb007feb78376c80c2cb9bad`
+as the four-draw regression baseline. Its 70-entry evidence ZIP has SHA256
+`348878d3884c882cf7f0c8f7536090df9700622d93db8d84b13301204c5c1534`.
+The Forward **update** override supplied all four raised signatures on
+recorded draws (5625, 2166, 1059 and 552 indices, attempts 1, 1, 1 and
+701). All four distinguished the raised samples from stock at delta zero.
+This establishes command inputs, leaving visible pixels and LOD timing open.
+
+The 160 mm profile yielded 46 wheel pairs and 16 high-rise pairs with
+0.217 mm median grade-corrected delta. That supports separate wheel support.
+There were 16 approach pairs and zero exit pairs on the original visual
+grade. Even eligible exit samples on the short remaining draw differed by
+more than 3 m/s. Keep the original measurement unchanged. On the same two
+archived AI trajectories a separate pose-only replay yields 54 potential
+pairs at -50..-16 m, 16 within ±7 m and 24 at +31..50 m. Require unique
+serialized projections for actual candidate-grade comparisons. The stock
+projection ends on body 50 near +19 m and resumes on 225 around +31 m.
+Never bridge the gap or infer the next grade by extrapolation.
+
+The update read covered vertices, indices32, materialIndices, weldingInfo
+and MOPP code for `000a8fafc3a5c9e7`. The chain is physics data 3 → system
+4 → body 50 → tree 51 → shape 52 → storage 53, with tree code 54.
+The main and patch versions agree on these five arrays. Of 36 decoded
+route bodies, 33 have equal array sets. None of the 530 unambiguous joint
+projections distinguished providers by local index or >2 mm grade. Neither
+byte coverage nor projection identifies a runtime body. The player hook
+observes downstream weighted surface kinds without a query or shape key.
+
+The split control at stock sample 120 has kind 4 on wheels 0 and 2 over
+body 35 faces 1894 and 1897, local material 2. Wheels 1 and 3 show kind 0
+over local material 3. The patch visual pass also reports kind 4 on the
+left at sample 121. Require a unique equivalent userData value in storage
+53 with unchanged filterInfo before testing a small face assignment on the
+crest. A material ordinal alone cannot identify an equivalent surface.
+
+## Historical Forward crest — same-draw comparison and update ownership
 
 **Last Windows result.** The AI-realigned trial at
 `780262b0ec26fa78c5ad12f18bf4dc826d149af6` completed. Preserve its evidence

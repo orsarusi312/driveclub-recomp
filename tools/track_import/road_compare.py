@@ -54,8 +54,8 @@ def project(origin,at,p):
     return dx*a+dz*b,dx*b-dz*a
 
 
-def measure(data,origin,at,stock,visual):
-    """Compare each observed wheel to both grades at its own XZ, without interpolation."""
+def loaded_wheels(data,origin,at,limit):
+    """Consecutive racing samples only, with the same speed and lateral gates."""
     samples = data['samples']
     wheel = {(w['sample'],w['wheel']):w for w in data['wheels']}
     weighted = {(w['sample'],w['wheel']) for w in data['weighted_contacts'] if w['weight']>0}
@@ -63,7 +63,7 @@ def measure(data,origin,at,stock,visual):
     values = []
     for a,s,b in zip(samples,samples[1:],samples[2:]):
         d,l = project(origin,at,s['center'])
-        if abs(d)>28 or abs(l)>4:
+        if abs(d)>limit+2 or abs(l)>4:
             continue
         require(a['epoch']==s['epoch']==b['epoch'] and a['sample']+1==s['sample']==b['sample']-1
                 and 0<s['us']-a['us']<1000000 and 0<b['us']-s['us']<1000000,
@@ -79,16 +79,25 @@ def measure(data,origin,at,stock,visual):
                 continue
             p = wheel[key]['position']
             along,side = project(origin,at,p)
-            if abs(along)>26 or abs(side)>2.5:
-                continue
-            try:
-                y0,y1 = crest.height(*stock,p),crest.height(*visual,p)
-            except ValueError:
+            if abs(along)>limit or abs(side)>2.5:
                 continue
             values.append(dict(sample=s['sample'],wheel=i,station_m=along,lateral_m=side,
                 heading=s['heading_rad'],along_mps=speed,load_N=wheel[key]['load_N'],
-                position=p,wheel_y_m=p[1],above_stock_m=p[1]-y0,above_visual_m=p[1]-y1,
-                planned_delta_m=y1-y0))
+                position=p,wheel_y_m=p[1]))
+    return values
+
+
+def measure(data,origin,at,stock,visual):
+    """Compare each observed wheel to both grades at its own XZ, without interpolation."""
+    values = []
+    for row in loaded_wheels(data,origin,at,26):
+        p = row['position']
+        try:
+            y0,y1 = crest.height(*stock,p),crest.height(*visual,p)
+        except ValueError:
+            continue
+        values.append(dict(row,above_stock_m=p[1]-y0,above_visual_m=p[1]-y1,
+                           planned_delta_m=y1-y0))
     return values
 
 
@@ -151,7 +160,7 @@ def draw_report(folder,specs):
                 comparison=road_provider.paired_report(log.splitlines(),specs))
 
 
-def pairing(before,after):
+def matched_pairs(before,after):
     """One-to-one, pose-gated comparisons. No claim of support or registration."""
     pairs = []
     used = set()
@@ -176,6 +185,11 @@ def pairing(before,after):
         s = before[k]
         pairs.append(dict(stock=s,visual=v,delta_load_N=v['load_N']-s['load_N'],
                           wheel_delta_grade_corrected_m=v['above_stock_m']-s['above_stock_m']))
+    return pairs,min_side
+
+
+def pairing(before,after):
+    pairs,min_side = matched_pairs(before,after)
     center = [r for r in pairs if min(r[k]['planned_delta_m'] for k in LABELS)>=.08]
     enough = {r['stock']['wheel'] for r in center}==set(range(4))
     baseline = {}
@@ -222,13 +236,13 @@ def nearest_frames(frames):
     return result
 
 
-def archive(root):
+def archive(root,labels=LABELS):
     """Reports, log excerpts, previews and up to two pairs at available resolutions."""
     frames = {}
     with zipfile.ZipFile(root/'evidence.zip','x',zipfile.ZIP_DEFLATED) as z:
         for path in sorted(root.glob('*.json')):
             z.write(path,path.name)
-        for label in LABELS:
+        for label in labels:
             folder = root/label
             for name in ('approach.json','requests.json','telemetry.json','exit-code.txt','result.txt'):
                 if (folder/name).is_file():
