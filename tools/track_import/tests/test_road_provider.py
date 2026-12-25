@@ -55,6 +55,14 @@ class ProviderTests(unittest.TestCase):
         draws[key][0][1]=(0.,.001,1.)
         self.assertIsNone(self.select())
 
+    def test_previous_rejection_site_has_its_own_integrity_gate(self):
+        s = self.controls[0]
+        s['failed'] = (s['index_offset'],provider.hashlib.sha256(s['stock'].encode()).hexdigest())
+        self.assertTrue(self.select())
+        s['failed'] = (s['index_offset'],'bad')
+        with self.assertRaisesRegex(ValueError,'reference changed'):
+            self.select()
+
     def test_ambiguous_or_blocked_update(self):
         alt=dict(self.rows[0],target='other')
         self.candidates['other']=self.candidates[self.rows[0]['target']]

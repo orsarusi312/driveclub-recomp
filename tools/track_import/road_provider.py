@@ -1,6 +1,8 @@
 # SPDX-License-Identifier: GPL-2.0-or-later
 """Identify the Forward update's ground draws using the recorded AI controls."""
+import hashlib
 import json
+import math
 import struct
 import zipfile
 
@@ -15,6 +17,25 @@ PATCH_PACK = 'worlds/canada_road_circuit_02_n_patch.rpk'
 PATCH_SOLIDS = '0018c34dbeb345be'
 
 
+# Stock counterparts to the failed raised windows in evidence d3d021fd.
+FAILED = (
+    (4095,'9e61dc0749112cbaa1835aa6d452bde594e74eb01d7dcbf1b984c40d13677414'),
+    (342,'e796653119035d5270ca2c206e79effefa1f69cf35abe643333de09b33f8809f'),
+    (72,'f38a492b032d05a9eac67243991bd074b98a0bc25eca247d1142669d5e001be5'),
+    (516,'1fc2c6d65897d71006b1ec95b907bba3bffb38f0f263d1e1557f2971267c285b'))
+
+
+def failed_window(draw,offset,sha,delta):
+    points,faces = draw
+    j = offset//3
+    require(offset==3*j and j+8<=len(faces),'invalid previous offset')
+    xyz = b''.join(world.XYZ.pack(*points[v]) for v in faces[j])
+    indices = b''.join(world.TRI.pack(*face) for face in faces[j:j+8])
+    stock = f'v1:16:12:3:{len(faces)*3}:{offset}:{xyz.hex()}:{indices.hex()}'
+    require(hashlib.sha256(stock.encode()).hexdigest()==sha,'failed-window stock reference changed')
+    return dict(index_offset=offset,stock=stock,count=3*len(faces),delta=delta)
+
+
 def controls(path):
     require(digest(path)==crest_ai.CONTROL_SHA,'stock draw evidence changed')
     with zipfile.ZipFile(path) as z:
@@ -27,6 +48,7 @@ def controls(path):
                 and int(d['offset'])==s['index_offset'] and d['matched']=='1' and d['base']=='0',
                 'unexpected control draw')
         s['delta'] = int(d['delta'])
+        s['failed'] = FAILED[i]
     return specs
 
 
@@ -62,6 +84,7 @@ def select(pack,report,inventory,controls,main_draws,audit):
         main = window(main_draws[key],spec)
         require(main['xyz'] and main['delta']==0 and main['first_mismatch'] is None,
                 'main stock anchor changed')
+        previous = failed_window(main_draws[key],*spec['failed'],spec['delta']) if 'failed' in spec else None
         found = []
         for r in rows:
             if r['index_count']!=spec['count'] or r['position_stride']!=16 or r['position_half_float']:
@@ -73,6 +96,9 @@ def select(pack,report,inventory,controls,main_draws,audit):
                 draw = world.decode(pack,r)
                 check = window(draw,spec)
                 row.update(check)
+                if previous:
+                    row['previous_window'] = window(draw,previous)
+                    row['previous_window']['offset'] = previous['index_offset']
                 if check['xyz'] and check['exact_recorded_indices']:
                     found.append((r,draw))
             except ValueError as exc:
@@ -112,7 +138,7 @@ def paired_report(lines,specs):
         detail = dict(record=row,target=spec['target'])
         if row['sampled']=='1':
             xyz = struct.unpack('<9f',struct.pack('<9I',*(int(v,16) for v in row['xyz_bits'].split(','))))
-            if row['xz_mask']=='7':
+            if row['xz_mask']=='7' and all(math.isfinite(v) for v in xyz):
                 before = struct.unpack('<9f',bytes.fromhex(spec['stock'].split(':')[-2]))
                 detail['y_minus_stock_m'] = [xyz[j]-before[j] for j in (1,4,7)]
         samples.append(detail)

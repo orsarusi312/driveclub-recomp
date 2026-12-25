@@ -109,7 +109,20 @@ class AiTest(unittest.TestCase):
         rest = (obj(6,3)+number(1)+number(53)+number(4535)+number(4)+bytes(4535)+
                 obj(7,7)+number(2323)+number(3)+bytes(2323*12)+number(18140)+number(4)+
                 bytes(18140)+number(4535)+bytes(4535)+obj(8)+number(39370)+bytes(39370)+number(7))
-        info,pts,faces,_ = collision.decode(header+body+rest)
+        record=dict(wheels=[dict(sample=1,wheel=0,position=[0,.3,0],load_N=100)],
+                    weighted_contacts=[dict(sample=1,wheel=0,kind=0,weight=1)])
+        info,pts,faces,_ = collision.decode(header+body+rest,record)
+        route=info['route']
+        self.assertEqual(route['skipped'],[])
+        self.assertEqual(collision.compare_route(route,route)['equal_array_sets'],1)
+        hit=dict(body=50,material=3,y=0.,face=1)
+        route['hits']['1/0']=dict(kinds=[0],hits=[hit])
+        other=dict(route,hits={'1/0':dict(kinds=[0],hits=[dict(hit,y=.16)])})
+        result=collision.compare_route(route,other)
+        self.assertEqual(result['observations']['distinguishable_storage'],1)
+        self.assertIsNone(result['active_provider'])
+        other['hits']['1/0']['hits'].append(hit)
+        self.assertEqual(collision.compare_route(route,other)['examples'],[])
         self.assertEqual((len(pts),len(faces)),(2323,4535))
         self.assertFalse(info['physical_edit'])
         with self.assertRaisesRegex(ValueError,'chain'):

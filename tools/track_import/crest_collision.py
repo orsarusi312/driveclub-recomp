@@ -23,7 +23,7 @@ CLASSES = {3:'hkpPhysicsData',4:'hkpPhysicsSystem',50:'hkpRigidBody',51:'hkpMopp
            52:'evoExtendedMeshShape',53:'evoExtendedMeshShapeevoTriangleSubpartStorage',54:'hkpMoppCode'}
 
 
-def decode(raw):
+def decode(raw,record=None):
     """Object numbers only apply to the two pinned payloads."""
     metadata = []
     def observe(obj,key,kind,count,start,end,values):
@@ -70,7 +70,101 @@ def decode(raw):
                 fourth_word_histogram=Counter(words[3::4]).most_common(12),
                 material_histogram=Counter(materials).most_common(32),
                 runtime_registration_verified=False,physical_edit=False)
+    if record is not None:
+        info["route"] = route_predictions(reader,raw,record)
     return info,pts,faces,materials
+
+
+
+def route_predictions(reader,raw,record):
+    """Project the archived loaded wheels onto explicit storage triangles only.
+
+    Check for a natural control where the providers differ. No guessed shape
+    keys, registration, or application of undocumented instance transforms.
+    """
+    contacts = {}
+    for c in record['weighted_contacts']:
+        if c['weight']>0:
+            contacts.setdefault((c['sample'],c['wheel']),set()).add(c['kind'])
+    wheels = {(w['sample'],w['wheel']):w['position'] for w in record['wheels']
+              if w['load_N']>0 and (w['sample'],w['wheel']) in contacts}
+    require(0<len(wheels)<=2400,'unexpected route coverage')
+    result = dict(loaded=len(wheels),skipped=[],bodies=[],hits={},runtime_hit_verified=False)
+    def child(i,key,cls):
+        j, = [ref for k,ref in reader.links[i] if k==key]
+        require(reader.objects[j]==cls,'unexpected '+key)
+        return j
+    bodies = sorted(j for k,j in reader.links[4] if k=='rigidBodies')
+    require(len(bodies)<=64,'unexpected body count')
+    for body in bodies:
+        try:
+            require(reader.objects[body]==CLASSES[50],'unexpected body type')
+            tree = child(body,'shape',CLASSES[51])
+            mesh = child(tree,'childShape',CLASSES[52])
+            storage = child(mesh,'meshstorage',CLASSES[53])
+            code = child(tree,'code',CLASSES[54])
+            fields = {}
+            for obj,key,kind in [(storage,'vertices',4),(storage,'indices32',2),
+                                 (storage,'materialIndices',1),(mesh,'weldingInfo',2),(code,'data',1)]:
+                f, = [a for a in reader.arrays if a['object']==obj and a['member']==key and a['kind']==kind]
+                fields[key] = f
+            def payload(key):
+                f = fields[key]
+                return raw[f['start']:f['end']]
+            n = fields['materialIndices']['count']
+            require(fields['vertices'].get('components')==3 and 1<=n<=65536 and
+                    fields['indices32']['count']==4*n and fields['weldingInfo']['count']==n,
+                    'unsupported arrays')
+            pts = list(struct.iter_unpack('<3f',payload('vertices')))
+            require(all(math.isfinite(c) and abs(c)<100000 for p in pts for c in p),'invalid XYZ')
+            bounds = [(min(v),max(v)) for v in zip(*pts)]
+            nearby = {k:p for k,p in wheels.items()
+                      if all(lo-1<=x<=hi+1 for x,(lo,hi) in zip(p,bounds))}
+            hashes = {k:hashlib.sha256(payload(k)).hexdigest() for k in fields}
+            if nearby:
+                reader.pos = fields['indices32']['start']
+                faces = []
+                for _ in range(n):
+                    face = tuple(reader.number() for _ in range(3))
+                    reader.number()
+                    require(all(0<=v<len(pts) for v in face),'index range')
+                    faces.append(face)
+                require(reader.pos==fields['indices32']['end'],'index size')
+                materials = payload('materialIndices')
+                for k,p in nearby.items():
+                    for h in vertical_gaps(pts,faces,p):
+                        row = result['hits'].setdefault('%d/%d'%k,dict(kinds=sorted(contacts[k]),hits=[]))
+                        i = h['face']
+                        row['hits'].append(dict(body=body,face=i,material=materials[i],
+                                                y=p[1]-h['wheel_minus_visual_y']))
+            result['bodies'].append(dict(body=body,storage=storage,arrays=hashes))
+        except ValueError as exc:
+            result['skipped'].append(dict(body=body,reason=str(exc)))
+    return result
+
+
+def compare_route(a,b):
+    """Do not turn a missing layer, an edge tie or a material ID into a hit."""
+    def fingerprints(layer):
+        return Counter(tuple(sorted(body['arrays'].items())) for body in layer['bodies'])
+    before,after = fingerprints(a),fingerprints(b)
+    summary = Counter()
+    examples = []
+    for k in sorted(a['hits'].keys() | b['hits'].keys()):
+        u,v = (r['hits'].get(k,{}).get('hits',[]) for r in (a,b))
+        if len(u)!=1 or len(v)!=1:
+            summary['missing_or_ambiguous']+=1
+            continue
+        diff = v[0]['y']-u[0]['y']
+        summary['unique_both']+=1
+        if abs(diff)>.002 or u[0]['material']!=v[0]['material']:
+            summary['distinguishable_storage']+=1
+            if len(examples)<12:
+                examples.append(dict(sample_wheel=k,world=u[0],patch=v[0],delta_m=diff,
+                                     kinds=a['hits'][k]['kinds']))
+    return dict(equal_array_sets=sum((before&after).values()),world_only=sum((before-after).values()),
+                patch_only=sum((after-before).values()),observations=summary,examples=examples,
+                active_provider=None)
 
 
 def predict(mesh,observations):

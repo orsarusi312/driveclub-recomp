@@ -1,6 +1,97 @@
 # External-track continuation: implementation and status
 
-## Forward crest — reuse the stock AI pass and move the visual trial
+## Forward crest — same-draw comparison and update ownership
+
+**Last Windows result.** The AI-realigned trial at
+`780262b0ec26fa78c5ad12f18bf4dc826d149af6` completed. Preserve its evidence
+(SHA256 `d3d021fdf67ba3bd02cabea78838deeae7ff54d150f8df139c99adb0cbe54703`)
+and the earlier stock AI reference described below. The realigned trial
+changed 409 Y values in the main pack. It produced 92 paired observations,
+30 with at least 8 cm planned rise in both passes. The latter had a median
+planned rise of 137.49 mm at the modified wheel positions, a median
+grade-corrected wheel delta of 0.158 mm and a maximum absolute delta of
+2.33 mm. No modified draw matched. This leaves visual consumption open.
+
+| Slot | Count | Stock matching offset | Realigned offset | Latest attempts / index matches |
+|---|---:|---:|---:|---:|
+| 0 | 5625 | 2448 | 4095 | 1024 / 0 |
+| 1 | 2166 | 372 | 342 | 256 / 256 |
+| 2 | 1059 | 423 | 72 | 256 / 256 |
+| 3 | 552 | 336 | 516 | 1024 / 131 |
+
+Offsets are in index elements. Counts for slots 1 and 2 are power-of-two
+snapshots. The earlier probe only printed a binding address and base on
+success. Zero in those fields cannot diagnose an absent binding. The stock
+windows had constant index deltas -420, -458, -458 and -458. Slot 0's
+new window never passed the full 24-index gate. The other slots reached
+that gate but produced no exact XYZ matches. The logs cannot distinguish
+other coordinates from unsupported bindings, bounds or read failures.
+
+**Run once.** From a fresh short H: worktree use
+`tools/track_import/road_compare.ps1 -ProviderCheck`. The runner builds
+new diagnostics with the comparison introduced in `bb957b1`. Keep
+`work/road-compare-6nv_t5y4/evidence.zip`, `work/road-trial-b99fdu63`
+and previous inputs intact. It replays the same stock AI trajectory and
+launches at most one new AI drive. No manual steering. Return the printed
+`evidence.zip` even on preflight failure.
+
+1. The update contains 652 mesh resources, a separate scene/solids
+   dependency and a distinct Havok resource. A different ID can contain
+   the same triangles. Inspect `update-check.json` for both windows per
+   candidate. The previous failed windows have independent stock hashes.
+   Check in particular whether the update predicts a nonconstant shift
+   at 4095 and preserves rebasing at the other three windows.
+2. Only four unique stock controls with matching draw counts, 24 recorded
+   indices including their observed shifts and three exact stock XYZ rows
+   qualify the update for further checks. Validate common scene, storage,
+   layout, exclusivity, bounds, measured coverage and readback. If selected,
+   stage only the update pack. If the anchors do not uniquely identify all
+   four, compare the hash-pinned main variant with the new probe. A failed
+   safety check stops the test. No collision edits or automatic second race.
+3. In `visual-draws.json` inspect `comparison` by lane and slot. Each
+   sampled primary triangle is read once per binding and compared to both
+   XYZ expectations. A full 24-index match is required for either positive
+   count. The independent old XZ control can pass with a changed Y.
+   `mismatch=-1` means the new index window agreed up to constant rebase.
+   Masks of 7 mean all three corners. An XZ-only agreement can quantify
+   unexpected vertical offsets. Counts remain snapshots. A direct draw
+   match does not establish presentation, exclusive ownership or collision.
+4. Review `position-read.json` and `patch-read.json` or `main-read.json`.
+   Only the staged loose pack is traced. The 64-event cap covers both
+   resources. A span overlap is file-read evidence only. Preserve
+   `measurement.json`, the frame pairs and actual probe results separately.
+
+### Physics handoff
+
+Both tagfiles verified tree 51's link to MOPP code 54. The five measured
+array hashes agree, including the 39,370-byte code. The main trace saw
+only the first 28,142 bytes of the resource. Both stock and realigned drives
+projected onto material index 3 in all 92 measured wheel positions per pass
+in both providers. The wheel telemetry supplies blended surface fields,
+not the query hit key. The simulated lift affects 192 vertices and 432
+faces with 623 shared edges and no local nonmanifold edge. Two stored
+vertices were outside the decoded AABB before and after. Neither result
+validates the acceleration structure.
+
+Use `providers.json` → `route` and the two body reports to check the
+archived drive against supported triangle arrays in the same two physics
+systems. Unique projected differences over 2 mm or different material
+indices are leads for a natural control elsewhere on the route. Inspect
+skipped bodies, edge ties and coordinate transforms. Agreement alone
+cannot identify the active provider. Even distinct material indices may
+refer to equivalent properties. A definitive physical test still needs
+the registered body and shape key from a real wheel query. The recomp
+host exposes post-query surface blends, not a verified registration API.
+Do not change wheel positions, grip or FFB to simulate support.
+
+Only advance to a physical variant after identifying that owner. Use
+compatible cooking of the local collision shape with fresh MOPP, welding,
+bounds and material mapping, or a verified native construction/registration
+path with correct broad-phase and streaming lifetime. Translating body 50
+would move 4,535 faces and disrupt seams. Retain this visual-only trial
+and the unchanged AI stock archive as separate controls.
+
+## Historical setup — realigned main-pack trial (completed)
 
 The Windows capture at `a581755104db812319ec103fb13c332c74977a35` is the
 stock reference. Keep `work/road-compare-6nv_t5y4/evidence.zip` unchanged

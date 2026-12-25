@@ -139,7 +139,11 @@ class ComparisonTests(unittest.TestCase):
                     b'TrackProbe: sample=1 epoch=1 us=40000 state=A vehicle=B pose_valid=1 center=1,2,3 heading_rad=0\n']
                 env = {}
                 road.runner.capture([],cwd=folder/'runtime',env=env,stdout=io.BytesIO(),stderr=None,
-                                    aim=dict(center=(1,2,3),distance_m=0),road_draws='four')
+                                    aim=dict(center=(1,2,3),distance_m=0),road_draws='four',
+                                    road_pair=('reference','prior'))
+                self.assertEqual(env['BB_ROAD_DRAW'],'four')
+                self.assertEqual(env['BB_ROAD_REFERENCE'],'reference')
+                self.assertEqual(env['BB_ROAD_ANCHOR'],'prior')
                 self.assertIn('drive=ai',env['BB_BENCHMARK'])
                 self.assertEqual(env['BB_TRACK_PROBE_CREST'],'1')
                 self.assertNotIn('BB_MESH_PROBE',env)

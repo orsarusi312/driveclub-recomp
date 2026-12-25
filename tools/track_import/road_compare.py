@@ -501,11 +501,13 @@ def realign(root,data,trial,exe,control,paired_hash=None):
             if (label=='world')==(pack_name==PACK):
                 provider.update(offset=collision.trace_span(source_pack,cmd,raw,expected),
                                 size=len(raw),traced_resource=expected)
-            meshes[label] = collision.decode(raw)
+            meshes[label] = collision.decode(raw,record if paired_hash else None)
             return dict(sha256=old['sha256'],**meshes[label][0])
         result, = road_resources.extract(cmd,src,opts,{old['id']},{},analyze=audit)
         write_json(root/(label+'-body.json'),result)
     first,second = (m[0] for m in meshes.values())
+    if paired_hash:
+        provider['route'] = collision.compare_route(first['route'],second['route'])
     provider.update(equal_array_bytes={key:f['sha256']==second['arrays'][key]['sha256']
                                      for key,f in first['arrays'].items()},
                     equal_observed_fields=first['fields']==second['fields'],active_provider=None)
