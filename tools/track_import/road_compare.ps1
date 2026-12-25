@@ -4,6 +4,7 @@ param(
     [string]$DataRoot = 'H:\DC-Track-Test',
     [string]$Trial = 'H:\DC-Track-Test\work\road-trial-b99fdu63',
     [string]$Game = 'H:\ws-c68eb0ceaa\out\DriveClubGame.diagnostics.exe',
+    [switch]$Contact,
     [switch]$ProviderCheck,
     [switch]$Realign,
     [switch]$AiCrest,
@@ -38,6 +39,9 @@ New-Item -ItemType Directory -Path $Tools -ErrorAction Stop | Out-Null
 try {
     Add-Type -AssemblyName System.IO.Compression.FileSystem
     [Net.ServicePointManager]::SecurityProtocol = $OriginalTls -bor [Net.SecurityProtocolType]::Tls12
+    if ($Contact -and ($ProviderCheck -or $Realign -or $AiCrest -or $Offline)) {
+        throw 'Use Contact alone'
+    }
     if ($ProviderCheck) {
         if ($Realign -or $AiCrest -or $Offline) { throw 'Use ProviderCheck alone' }
         $Control = Join-Path $Work 'road-compare-6nv_t5y4\evidence.zip'
@@ -77,9 +81,19 @@ try {
     }
     $Info.stage = 'private CPython'
     Get-RoadDependency 'https://www.python.org/ftp/python/3.12.10/python-3.12.10-embed-amd64.zip' '4acbed6dd1c744b0376e3b1cf57ce906f9dc9e95e68824584c8099a63025a3c3' $Private
+    $Python = Join-Path $Private 'python.exe'
+    if ($Contact) {
+        Add-Content -LiteralPath (Join-Path $Private 'python312._pth') -Value @('', $Library, $PSScriptRoot) -Encoding ASCII
+        $Info.isolated = & $Python -I $Probe $Library | ConvertFrom-Json
+        if ($LASTEXITCODE -ne 0) { throw 'Private interpreter unavailable' }
+        $Info.stage = 'ready'
+        [IO.File]::WriteAllText($Diagnostic, ($Info | ConvertTo-Json -Depth 6))
+        & $Python -I (Join-Path $PSScriptRoot 'contact_trial.py') --data-root $DataRoot --environment $Diagnostic
+        if ($LASTEXITCODE -ne 0) { throw 'Contact trial stopped. Return the printed evidence.zip.' }
+        return
+    }
     $Info.stage = 'Capstone'
     Get-RoadDependency 'https://files.pythonhosted.org/packages/da/72/ff7894c2fb5716d9a3ce9c27ba34b29d991a11d8442d2ef0fcdc5564ba7e/capstone-5.0.6-py3-none-win_amd64.whl' '761c3deae00b22ac697081cdae1383bb90659dd0d79387a09cf5bdbb22b17064' $Library
-    $Python = Join-Path $Private 'python.exe'
     $env:LIBCAPSTONE_PATH = Join-Path $Library 'capstone\lib'
     Add-Content -LiteralPath (Join-Path $Private 'python312._pth') -Value @('', $Library, $PSScriptRoot) -Encoding ASCII
     $Info.stage = 'x64 decode self-test'

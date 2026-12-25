@@ -54,7 +54,7 @@ def inspect_tables(raw):
     return reader,tables
 
 
-def choose_material(tables,route):
+def choose_material(tables,route,visual=None):
     """Use the split-surface stock sample to nominate a key, never copy local ordinals."""
     source,target = tables[35],tables[50]
     for wheel,(face,index,kind) in enumerate(((1894,2,4),(4770,3,0),(1897,2,4),(5566,3,0))):
@@ -68,7 +68,14 @@ def choose_material(tables,route):
     new = target['userData'].index(key)
     require(new!=3 and source['filterInfo'][2]==target['filterInfo'][new]==target['filterInfo'][3]==-1,
             'same material or incompatible filter')
-    for row in route['hits'].values():
+    if visual is not None:
+        for wheel in (0,2):
+            row = visual['hits']['121/'+str(wheel)]
+            require(row['kinds']==[4] and len(row['hits'])==1
+                    and row['hits'][0]['body']==35 and row['hits'][0]['material']==2,
+                    'split material did not reproduce on both controls')
+    controls = (route,visual) if visual is not None else (route,)
+    for row in (r for data in controls for r in data['hits'].values()):
         if len(row['hits'])==1:
             h = row['hits'][0]
             if h['body'] in tables and tables[h['body']]['userData'][h['material']]==key:
@@ -108,7 +115,7 @@ def observations(data,route,aim):
 
 def plan(mesh,aim,controls):
     """Select only original asphalt faces directly under the two measured lines."""
-    info,pts,faces,materials = mesh
+    _,pts,faces,materials = mesh
     origin,at = frame(aim)
     chosen = set()
     for rows in controls:

@@ -33,6 +33,14 @@ class ContactTests(unittest.TestCase):
             with self.assertRaises(ValueError):
                 c.choose_material(self.tables,self.route)
 
+    def test_repeat_split_and_contradiction(self):
+        visual = dict(hits={k.replace('120/','121/'):copy.deepcopy(row)
+                            for k,row in self.route['hits'].items()})
+        self.assertEqual(c.choose_material(self.tables,self.route,visual),1)
+        visual['hits']['121/2']['hits'][0]['material'] = 3
+        with self.assertRaises(ValueError):
+            c.choose_material(self.tables,self.route,visual)
+
     def test_filter_conflict_and_ambiguous_split(self):
         self.tables[50]['filterInfo'][1] = 7
         with self.assertRaises(ValueError):
@@ -82,3 +90,67 @@ class ContactTests(unittest.TestCase):
         self.assertEqual(c.comparison(self.stock,self.trial[:-8],range(8))['status'],'insufficient')
         self.trial[-1]['along_mps'] += 3.01
         self.assertEqual(c.comparison(self.stock,self.trial,range(8))['status'],'insufficient')
+
+
+class StorageTests(unittest.TestCase):
+    def fixture(self,shared=False):
+        from test_road_indices import number as n, name, schema, MAGIC
+        classes = c.collision.CLASSES
+        header = bytes(24)+MAGIC+n(1)+n(4)+name('hk_2013.1.0-r1')
+        header += schema('Empty','dummy',2)
+        for j,key in enumerate(('rigidBodies','shape','childShape','meshstorage'),49):
+            header += schema(classes[j] if j!=49 else classes[4],key,24,classes[j+1])
+        header += (n(2)+name('hkpMeshMaterial')+bytes(2)+n(1)+name('filterInfo')+n(2)
+                   +n(2)+name(c.MATERIAL)+n(0)+n(6)+n(1)+name('userData')+n(2)
+                   +n(2)+name(classes[53])+bytes(2)+n(2)+name('materials')+n(25)+name(c.MATERIAL)
+                   +name('materialIndices')+n(17))
+        for j in range(1,54):
+            if j==4:
+                obj = n(2)+b'\1'+n(2)+n(35)+n(50)
+            elif j in (35,36,37,50,51,52):
+                obj = n(3+(j-35)%15)+b'\1'+n(1)+n(j+1)
+            elif j in (38,53):
+                obj = (n(8)+b'\3'+n(5)+b'\3'+n(4)+n(-1)*5+n(4)
+                       +b''.join(map(n,[63489,63545,63593,63505,63561]))+n(3)+b'\1\2\3')
+            elif shared and j==45:
+                obj = n(5)+b'\1'+n(1)+n(53)
+            else:
+                obj = n(1)+b'\0'
+            header += n(4)+obj
+        return header+n(7)
+
+    def test_columnar_v4_material_table_and_alias(self):
+        _,tables = c.inspect_tables(self.fixture())
+        self.assertEqual(tables[50]['userData'],[63489,63545,63593,63505,63561])
+        self.assertEqual(tables[35]['filterInfo'],[-1]*5)
+        with self.assertRaisesRegex(ValueError,'shared'):
+            c.inspect_tables(self.fixture(shared=True))
+        with self.assertRaises(ValueError):
+            c.inspect_tables(self.fixture()[:-1])
+
+    def test_unexpected_mopp_or_extra_assignment_fails(self):
+        import contact_trial
+        raw = bytes(10)+bytes([3])*4535+b'mopp'
+        for index in (-1,45):
+            updated = bytearray(raw)
+            updated[10:18] = bytes([2])*8
+            updated[index] = 1
+            with self.assertRaisesRegex(ValueError,'unexpected serialized'):
+                contact_trial.validate_copy(raw,updated,dict(start=10,end=4545),list(range(8)),2)
+
+    def test_missing_controls_packaged_without_launch(self):
+        import contact_trial
+        import tempfile
+        import zipfile
+        from unittest.mock import patch
+        with tempfile.TemporaryDirectory() as d:
+            work = Path(d)/'work'
+            work.mkdir()
+            env = work/'env.json'
+            env.write_text('{}')
+            with patch.object(sys,'argv',['trial','--data-root',d,'--environment',str(env)]), \
+                    patch.object(contact_trial.vehicle,'launch') as launch:
+                self.assertEqual(contact_trial.main(),1)
+                launch.assert_not_called()
+            with zipfile.ZipFile(next(work.glob('road-contact-*/evidence.zip'))) as z:
+                self.assertEqual(set(z.namelist()),{'failure.json','environment.json'})

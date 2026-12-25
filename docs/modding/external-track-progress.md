@@ -13,8 +13,9 @@ This establishes command inputs, leaving visible pixels and LOD timing open.
 The 160 mm profile yielded 46 wheel pairs and 16 high-rise pairs with
 0.217 mm median grade-corrected delta. That supports separate wheel support.
 There were 16 approach pairs and zero exit pairs on the original visual
-grade. Even eligible exit samples on the short remaining draw differed by
-more than 3 m/s. Keep the original measurement unchanged. On the same two
+grade. The remaining eligible exit samples differed by more than 3 m/s.
+All four wheel loads were zero at stock samples 72–75 and visual samples
+73–75, near +21 to +28 m. Those frames cannot establish loaded support. Keep the original measurement unchanged. On the same two
 archived AI trajectories a separate pose-only replay yields 54 potential
 pairs at -50..-16 m, 16 within ±7 m and 24 at +31..50 m. Require unique
 serialized projections for actual candidate-grade comparisons. The stock
@@ -36,6 +37,53 @@ over local material 3. The patch visual pass also reports kind 4 on the
 left at sample 121. Require a unique equivalent userData value in storage
 53 with unchanged filterInfo before testing a small face assignment on the
 crest. A material ordinal alone cannot identify an equivalent surface.
+
+### Exact next step — one automatic AI contact test
+
+Run `tools/track_import/road_compare.ps1 -Contact` from a fresh checkout.
+It finds the four-draw archive under `H:\DC-Track-Test\work\road-compare-*`
+by digest and uses its sibling `private` patch, `graphics` and
+`visual/runtime/DriveClubGame.diagnostics.exe`. Keep the stock archive
+`road-compare-6nv_t5y4/evidence.zip` and TC2000 reference in place.
+The original saves, game packs and earlier work folders remain read-only.
+One AI pass runs with a fresh user clone, 40 ms crest telemetry, no frame
+readbacks and no draw probes. No diagnostics build is required.
+
+1. Decode the original v4 payload, verify the TOC span and stored hashes,
+   and check both storage tables and shape references. Require both
+   split controls, a unique shared material key, unchanged filter -1,
+   distinct target index and no contrary observations. The five values
+   observed in storage 53 are 63489, 63545, 63593, 63505 and 63561.
+   Storage 38's table still needs the local RPK. No fallback guessing.
+2. The archived body-50 projections give 37 distinct faces in the
+   ±7 m window. Recompute on the local data with unique route hits.
+   Reject non-asphalt control observations, large triangles outside
+   the guard, insufficient pairs or alternate material arrays. Change
+   only those one-byte indices in a new loose copy, max 80. Verify the
+   full pack, re-decode the payload and check every byte against the
+   plan. Preserve vertices, topology, MOPP, bounds, filters, material
+   tables and welding. A different surface may affect grip and the AI line.
+3. Return the printed `road-contact-*/evidence.zip` even on failure.
+   Check `materials.json`, `projection.json`, `baseline.json`,
+   `plan.json`, `patch-read.json`, `contact/approach.json` and
+   `measurement.json` or `failure.json`. Original projected face labels
+   and staged indices are separate. Require header and entire material
+   array read coverage. Compare separately to both archived runs using
+   the same one-to-one wheel, speed, heading and spatial gates. Require
+   two pairs per wheel per band. No interpolation across unloaded samples.
+4. `localized_material_response` requires repeated kind 4 per wheel over
+   edited faces and clean kind 0 flanks against both controls. This would
+   link the patch assignments to downstream tyre selection. Registration,
+   the vertical query owner and shape keys remain independent questions.
+   `no_observed_switch` leaves conversion, competing providers and a
+   separate support path open. Other results require inspecting coverage
+   or mixed contacts. Never infer physical lift from this material test.
+
+Before a height test, establish the wheel hit body and shape key, then
+use compatible shape cooking or registration with fresh bounds, MOPP and
+welding. The 192-vertex preview alone cannot certify the 432 affected
+faces. Translating this entire body would break joins across 4,535 faces.
+No road elevation, vehicle forces or suspension writes in the contact test.
 
 ## Historical Forward crest — same-draw comparison and update ownership
 
