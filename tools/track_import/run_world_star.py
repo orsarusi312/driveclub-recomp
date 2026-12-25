@@ -65,7 +65,7 @@ def png(raw):
     return i,dest.name
 
 
-def capture(command, *, cwd, env, stdout, stderr, aim=None, signature=None, road_draws=None, trace_physics=False):
+def capture(command, *, cwd, env, stdout, stderr, aim=None, signature=None, road_draws=None, trace_physics=False, road_pair=None):
     """At most 18 requests for presented game frames, driven by fresh physics samples."""
     folder = cwd.parent
     frames = folder/'frames'
@@ -78,6 +78,9 @@ def capture(command, *, cwd, env, stdout, stderr, aim=None, signature=None, road
     probe = folder/'wire.trigger'
     if signature:
         env.update(BB_MESH_PROBE=signature,BB_MESH_PROBE_TRIGGER=str(probe))
+    if road_pair:
+        require(road_draws and all(road_pair),'missing paired road specs')
+        env['BB_ROAD_REFERENCE'],env['BB_ROAD_ANCHOR'] = road_pair
     if road_draws:
         require(not signature and aim,'conflicting probe or missing crest aim')
         env.update(BB_BENCHMARK=vehicle.RACE.replace('drive=none','drive=ai'),BB_TRACK_PROBE_CREST='1',

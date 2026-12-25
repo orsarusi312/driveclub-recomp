@@ -27,8 +27,12 @@ def validate(row,rows,patch,reference):
             and [t['id'] for t in row['local_resource_consumers']]==[SCENE],
             'ground identity differs from crest replay')
     require(not patch.intersection((name[:16],SCENE,VB,row['index_buffer'])),'competing update provider')
-    stream, = [v for v in row['vertex_streams'] if v['id']==VB]
-    require(not stream['format_problem'] and stream['stride']==16 and stream['vertices']==35189
+    layout(row,rows,VB,35189)
+
+
+def layout(row,rows,buffer,total):
+    stream, = [v for v in row['vertex_streams'] if v['id']==buffer]
+    require(not stream['format_problem'] and stream['stride']==16 and stream['vertices']==total
             and world.FORMATS.get(stream['format_id'])==(16,False)
             and stream['fields'] and stream['fields'][0]['kind']==1 and stream['fields'][0]['type']==9,
             'unknown position layout')
@@ -121,15 +125,18 @@ def choose(surfaces,at,*,peaks=(.16,.14,.12,.10),accept=None):
     return None,dict(rejections=failures)
 
 
-def changes(rows,plans):
+def changes(rows,plans,roles=None):
     edits = {}
-    for name,plan in plans.items():
+    for key,plan in plans.items():
+        name = roles[key] if roles else key
         row, = [p for p in rows if p['target']==name]
         vb = row['source_file_spans'][1]
-        require(vb['id']==VB and vb['size']==28+35189*16,'unexpected position span')
+        buffer = row['position_buffer'] if roles else VB
+        total = row['position_resource_vertices'] if roles else 35189
+        require(vb['id']==buffer and vb['size']==28+total*16,'unexpected position span')
         for p in rows:
-            if p['target']!=name and (p['position_buffer']==VB or VB in p['relocation_buffers']):
-                require(p['position_buffer']==VB and not any(p['vertex_first']<=v<=p['vertex_last']
+            if p['target']!=name and (p['position_buffer']==buffer or buffer in p['relocation_buffers']):
+                require(p['position_buffer']==buffer and not any(p['vertex_first']<=v<=p['vertex_last']
                         for v in plan),'unresolved or shared position rows')
         for v,raw in plan.items():
             pos = vb['offset']+28+v*16+4
@@ -149,28 +156,30 @@ def stage(pack,out,rows,draws,samples,scan,verify,*,readback=None):
     return stage_plan(pack,out,rows,draws,plans,report,scan,verify,readback)
 
 
-def stage_plan(pack,out,rows,draws,plans,report,scan,verify,readback):
+def stage_plan(pack,out,rows,draws,plans,report,scan,verify,readback,*,roles=None):
     require(set(plans)==set(TARGETS),'all four ground edits required')
-    edits = changes(rows,plans)
+    edits = changes(rows,plans,roles)
     world.write_edits(pack,out,edits)
     verify(out)
-    after = scan(out,*[x for t in TARGETS for x in ('--target',t)])['slots']
+    names = roles or {t:t for t in TARGETS}
+    after = scan(out,*[x for t in TARGETS for x in ('--target',names[t])])['slots']
     require(len(after)==4,'incomplete staged scan')
-    for name in TARGETS:
+    for key in TARGETS:
+        name = names[key]
         row, = [p for p in rows if p['target']==name]
         staged, = [p for p in after if p['target']==name]
         require(all(row[k]==staged[k] for k in ('source_file_spans','mesh_record_offsets',
             'draw_record_offsets','index_first','index_count','position_stride','vertex_first',
             'vertex_last','blockers','shared_buffer_slots','shared_index_buffer_slots')),
             'staged binding changed')
-        pts,faces = draws[name]
+        pts,faces = draws[key]
         expected = pts.copy()
-        for v,raw in plans[name].items():
+        for v,raw in plans[key].items():
             x,_,z = pts[v]
             expected[v] = (x,FLOAT.unpack(raw)[0],z)
         decoded = world.decode(out,staged)
         require(decoded==(expected,faces),'staged road readback failed')
         if readback is not None:
-            readback[name] = decoded
-    report.update(staged=True,sha256=digest(out),changed_rows={k:len(p) for k,p in plans.items()})
+            readback[key] = decoded
+    report.update(staged=True,sha256=digest(out),changed_rows={names[k]:len(p) for k,p in plans.items()})
     return report

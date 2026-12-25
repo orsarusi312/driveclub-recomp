@@ -122,3 +122,32 @@ class LiftTests(unittest.TestCase):
         changed = {i-start for i,(a,b) in enumerate(zip(before,out.read_bytes(),strict=True)) if a!=b}
         self.assertTrue(changed)
         self.assertTrue(all(4<=i%16<8 and 22542<=i//16<23342 for i in changed))
+
+        # A second, differently named local position allocation must work
+        # through explicit roles without widening the legacy main-pack gate.
+        original=vb['id']
+        vb['id']='0003123456789abc'
+        (src/vb['file']).write_bytes(header(vb)+struct.pack('<HHI',0,16,35189)+vertex)
+        roles={}
+        for i,t in enumerate(lift.TARGETS):
+            m=next(r for r in resources if r['id']==t[:16])
+            m['deps'][0]=vb['id']
+            m['id']=f'0008{i+1:012x}'
+            scene['deps'][i]=m['id']
+            raw=(src/m['file']).read_bytes()
+            raw=raw[20:].replace(struct.pack('<Q',int(original,16)),struct.pack('<Q',int(vb['id'],16)))
+            (src/m['file']).write_bytes(header(m)+raw)
+            roles[t]=m['id']+'_'+t.split('_',1)[1]
+        (src/'pack.json').write_text(json.dumps(doc))
+        alt=root/'update.rpk'
+        cmd('rpk','build',src,'-o',alt)
+        peers=scan(alt)['slots']
+        by_name={r['target']:r for r in peers}
+        at=lift.crest.alignment(SAMPLES)
+        layers={k:world.decode(alt,by_name[name]) for k,name in roles.items()}
+        edits,meta=lift.choose({k:lift.plane(*v,at) for k,v in layers.items()},at)
+        readback={}
+        lift.stage_plan(alt,root/'update-lift.rpk',peers,layers,edits,meta,scan,verify,readback,roles=roles)
+        self.assertEqual(set(readback),set(lift.TARGETS))
+        self.assertEqual(set(meta['changed_rows']),set(roles.values()))
+        self.assertEqual(stock.read_bytes(),before)

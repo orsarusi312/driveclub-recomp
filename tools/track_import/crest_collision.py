@@ -153,23 +153,23 @@ def preview(mesh,at,shift,peak,ground,observations):
     return report
 
 
-def trace_span(pack,cmd,raw):
-    """Confirm the main provider's absolute span against both TOC and payload."""
+def trace_span(pack,cmd,raw,resource=WORLD):
+    """Confirm the provider's absolute span against both TOC and payload."""
     with pack.open('rb') as f, mmap.mmap(f.fileno(),0,access=mmap.ACCESS_READ) as data:
         offset = data.find(raw[:24])
-        require(offset>=0 and data[offset:offset+len(raw)]==raw,'main physics bytes differ')
+        require(offset>=0 and data[offset:offset+len(raw)]==raw,'physics bytes differ')
     row = json.loads(cmd('rpk','locate',pack,str(offset)))['resource']
-    require(row and row['id']==WORLD and row['offset']==offset and row['size']==len(raw)
-            and row['payload_id_matches_toc'],'main physics TOC mismatch')
+    require(row and row['id']==resource and row['offset']==offset and row['size']==len(raw)
+            and row['payload_id_matches_toc'],'physics TOC mismatch')
     return offset
 
 
-def read_coverage(lines,info,offset):
+def read_coverage(lines,info,offset,resource=WORLD):
     """Count distinct bytes observed per serialized field, including split reads."""
     spans = []
     for line in lines:
         m = re.search(r'RpkTrace: id=(\w+) file-offset=(\d+) resource-offset=(\d+) bytes=(\d+)',line)
-        if m and m[1]==WORLD:
+        if m and m[1]==resource:
             absolute,start,n = map(int,m.groups()[1:])
             require(absolute==offset+start,'unexpected trace offset')
             spans.append((start,start+n))
@@ -180,8 +180,9 @@ def read_coverage(lines,info,offset):
             size += max(0,min(hi,end)-max(lo,first))
             first = max(hi,first)
         return dict(observed=size,size=end-field['start'])
-    return dict(provider=WORLD,reads=len(spans),limit_reached=len(spans)>=64,
+    events = sum('RpkTrace: id=' in l for l in lines)
+    return dict(provider=resource,reads=len(spans),total_events=events,limit_reached=events>=64,
                 trace_enabled=any("RpkTrace: enabled path=" in l for l in lines),
-                header_verified=any('header=verified' in l and WORLD in l for l in lines),
+                header_verified=any('header=verified' in l and resource in l for l in lines),
                 fields={k:covered(f) for k,f in info['arrays'].items()},
                 registration_verified=False)

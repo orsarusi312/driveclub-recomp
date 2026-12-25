@@ -77,7 +77,7 @@ def frame(at,shift,ground):
     return origin,aligned
 
 
-def plan(draws,rows,line,data,measure,signature):
+def plan(draws,rows,line,data,measure,signature,*,roles=None):
     """Prioritize full lift and the fitted line. Require stock replay on every draw."""
     rejected = Counter()
     options = []
@@ -92,7 +92,7 @@ def plan(draws,rows,line,data,measure,signature):
                 cache[bias] = {t:lift.plane(*draws[t],at) for t in lift.TARGETS}
             replay = {}
             def accept(edits,shift):
-                lift.changes(rows,edits)
+                lift.changes(rows,edits,roles)
                 origin,aligned = frame(at,shift,draws[crest.GROUND])
                 for t in lift.TARGETS:
                     pts,faces = draws[t]
@@ -107,7 +107,7 @@ def plan(draws,rows,line,data,measure,signature):
                     require(min(counts)>=2,'missing repeated loaded AI coverage')
                     require(all(any(sign*v['station_m']>=16 and abs(v['planned_delta_m'])<=.01
                                     for v in values) for sign in (-1,1)),'missing outside reference')
-                    replay[t] = counts
+                    replay[roles[t] if roles else t] = counts
             edits,report = lift.choose(cache[bias],at,peaks=(peak,),accept=accept)
             if edits:
                 rejected.update(report.pop('earlier_rejections'))

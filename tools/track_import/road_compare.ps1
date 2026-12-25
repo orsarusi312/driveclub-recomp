@@ -4,6 +4,7 @@ param(
     [string]$DataRoot = 'H:\DC-Track-Test',
     [string]$Trial = 'H:\DC-Track-Test\work\road-trial-b99fdu63',
     [string]$Game = 'H:\ws-c68eb0ceaa\out\DriveClubGame.diagnostics.exe',
+    [switch]$ProviderCheck,
     [switch]$Realign,
     [switch]$AiCrest,
     [switch]$Offline
@@ -37,12 +38,16 @@ New-Item -ItemType Directory -Path $Tools -ErrorAction Stop | Out-Null
 try {
     Add-Type -AssemblyName System.IO.Compression.FileSystem
     [Net.ServicePointManager]::SecurityProtocol = $OriginalTls -bor [Net.SecurityProtocolType]::Tls12
+    if ($ProviderCheck) {
+        if ($Realign -or $AiCrest -or $Offline) { throw 'Use ProviderCheck alone' }
+        $Control = Join-Path $Work 'road-compare-6nv_t5y4\evidence.zip'
+    }
     if ($Realign -and $AiCrest) { throw 'Realign uses the existing verified diagnostics' }
     if ($Realign) {
         $Game = 'H:\ws-0132fcc403\out\DriveClubGame.diagnostics.exe'
         $Control = Join-Path $Work 'road-compare-6nv_t5y4\evidence.zip'
     }
-    if ($AiCrest) {
+    if ($AiCrest -or $ProviderCheck) {
         $Info.stage = 'CLANG64 crest diagnostics build'
         $Source = (Resolve-Path -LiteralPath (Join-Path $PSScriptRoot '..\..')).Path
         $Name = Split-Path -Leaf $Source
@@ -84,8 +89,8 @@ try {
     [IO.File]::WriteAllText($Diagnostic, ($Info | ConvertTo-Json -Depth 6))
     Write-Host 'Verified isolated CPython x64 and Capstone 5.0.6'
     $Options = @('--data-root',$DataRoot,'--trial',$Trial,'--environment',$Diagnostic)
-    if ($AiCrest) { $Options += @('--ai-exe-sha256',$Info.build) }
-    if ($Realign) { $Options += @('--realign',$Control) }
+    if ($AiCrest -or $ProviderCheck) { $Options += @('--ai-exe-sha256',$Info.build) }
+    if ($Realign -or $ProviderCheck) { $Options += @('--realign',$Control) }
     if (!$Offline) { $Options += @('--exe',$Game) }
     & $Python -I (Join-Path $PSScriptRoot 'road_compare.py') @Options
     if ($LASTEXITCODE -ne 0) { throw 'Comparison stopped. Return the printed evidence.zip even on failure.' }
